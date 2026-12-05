@@ -46,3 +46,6 @@ PR1-CHANGES.md
 # Test directory is kept for automated tests
 # package.json is kept for test execution
 PLAN.md
+
+# Planning and design working files (local only, never tracked)
+tasks/
