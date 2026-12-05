@@ -67,9 +67,9 @@ function drawSpriteTile(ctx, id, px, py, tileSize, fill) {
   return true;
 }
 
-// Halloween mode: pumpkin-headed rat (same gate as applyFestive)
+// Halloween mode: pumpkin-headed rat (one gate for every consumer)
 function isHalloweenActive() {
-  return state.halloween && isOctober;
+  return festiveSeason() === "HALLOWEEN";
 }
 
 // Warm the sprite image cache at load: data-URI SVGs decode in a few ms,

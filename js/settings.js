@@ -138,6 +138,14 @@ const BG_CLASSES = {
 };
 
 const SEASONS = ["NONE", "SPRING", "SUMMER", "FALL", "WINTER"];
+// Season preview: AUTO follows the calendar, the other two force a skin in
+// any month so the other seasonal mode stays viewable year round.
+const SEASON_PREVIEWS = ["AUTO", "HALLOWEEN", "CHRISTMAS"];
+const SEASON_PREVIEW_DESC = {
+  AUTO: "the calendar decides - Halloween in October, Christmas in December",
+  HALLOWEEN: "force the Halloween skin in any month: pumpkin head, orange sky",
+  CHRISTMAS: "force the Christmas skin in any month: pine palette, red glyphs",
+};
 const SEASON_DESC = {
   NONE: "Use automatic season detection",
   SPRING: "Spring - Woodland + Evergreen packs",
@@ -562,14 +570,8 @@ function applyPalette(p) {
   drawVerSegs(0, verAnim);
   drawChevrons();
 }
-// One owner for both seasonal skins: it decides which season is live, which
-// body class is on, and how the palette resolves. Two setters each rewriting
-// state.palette ping-pong whenever both flags are true on disk.
-function festiveSeason() {
-  if (state.halloween && isOctober) return "HALLOWEEN";
-  if (state.christmas && isDecember) return "CHRISTMAS";
-  return null;
-}
+// Applying a season: festiveSeason() itself lives in state.js, next to the
+// date gates, so the rat, the maze and the snow all resolve it the same way.
 const isFestivePalette = (name) => name === "HALLOWEEN" || name === "CHRISTMAS";
 function applyFestive() {
   const season = festiveSeason();
@@ -625,7 +627,8 @@ function renderMotions(container, descEl) {
 function renderPalettes(container, nameEl) {
   container.innerHTML = "";
   PALETTES.filter((p) =>
-    (p.name !== "HALLOWEEN" || isOctober) && (p.name !== "CHRISTMAS" || isDecember)
+    (p.name !== "HALLOWEEN" || isOctober || state.seasonPreview === "HALLOWEEN") &&
+    (p.name !== "CHRISTMAS" || isDecember || state.seasonPreview === "CHRISTMAS")
   ).forEach((p) => {
     const b = el("button", "swatch" + (state.palette === p.name ? " active" : ""));
     b.type = "button";
@@ -934,16 +937,23 @@ function renderSettings() {
     renderOptions(ls, SEASONS, () => state.leafSeasonOverride || "NONE",
       (n) => { state.leafSeasonOverride = n === "NONE" ? null : n; applyLeafSettings(); saveState(); }, lsd, SEASON_DESC);
 
-    if (isOctober || isDecember) {
-      panel.append(sectionHead("SEASONAL"));
-      if (isOctober) {
-        panel.append(toggleRow("HALLOWEEN MODE", () => state.halloween,
-          (v) => { state.halloween = v; applyFestive(); buildRat(state.rat); drawRatPreview(); saveState(); renderSettings(); }));
-      }
-      if (isDecember) {
-        panel.append(toggleRow("CHRISTMAS MODE", () => state.christmas,
-          (v) => { state.christmas = v; applyFestive(); buildRat(state.rat); drawRatPreview(); saveState(); renderSettings(); }));
-      }
+    // SEASONAL is always present: the preview is how you look at a season out
+    // of its month, and the toggles are each month's own opt-out.
+    panel.append(sectionHead("SEASONAL"));
+    const sp = el("div", "optrow"), spd = el("div", "palname");
+    panel.append(sp, spd);
+    renderOptions(sp, SEASON_PREVIEWS, () => state.seasonPreview || "AUTO",
+      (n) => {
+        state.seasonPreview = n === "AUTO" ? null : n;
+        applyFestive(); buildRat(state.rat); drawRatPreview(); saveState(); renderSettings();
+      }, spd, SEASON_PREVIEW_DESC);
+    if (isOctober) {
+      panel.append(toggleRow("HALLOWEEN MODE", () => state.halloween,
+        (v) => { state.halloween = v; applyFestive(); buildRat(state.rat); drawRatPreview(); saveState(); renderSettings(); }));
+    }
+    if (isDecember) {
+      panel.append(toggleRow("CHRISTMAS MODE", () => state.christmas,
+        (v) => { state.christmas = v; applyFestive(); buildRat(state.rat); drawRatPreview(); saveState(); renderSettings(); }));
     }
   } else if (curTab === "PREFERENCES") {
     // PR1-10: the zoom-speed demo runs only while PREFERENCES is the

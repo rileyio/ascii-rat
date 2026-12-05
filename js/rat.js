@@ -121,7 +121,7 @@ function buildRat(p) {
   meshEllipsoid(-1.0 * len, 0.05, 0, 1.15 * len, 0.8 * chunk, 0.72 * chunk, 18, 10);
 
   // Halloween mode: the head becomes a jack-o'-lantern pumpkin
-  const pumpkinHead = state.halloween && isOctober;
+  const pumpkinHead = festiveSeason() === "HALLOWEEN";
 
   if (pumpkinHead) {
     // ---------- pumpkin head: ridged squashed sphere + stem + carved face ----------
