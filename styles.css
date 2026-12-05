@@ -11,6 +11,9 @@
   --bg0: #0d1a12;
   --bg1: #050807;
   --glow: rgba(70, 255, 130, 0.45);
+  /* v7: hat tokens - rewritten by the palette; fall back to bright / fg */
+  --fg-hat-fur: #b6ffc6;
+  --fg-hat-cap: #8effa5;
   /* spacing scale */
   --space-xs: 0.25rem;
   --space-sm: 0.5rem;

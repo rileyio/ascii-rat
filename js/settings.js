@@ -530,6 +530,9 @@ const PALETTES = [
   { name: "BLOOD", fg: "#ff8f8f", bright: "#ffd0d0", mid: "#d87070", dim: "#a86060", border: "#963a3a", panel: "#150404", deep: "#110303", bg0: "#1e0808", bg1: "#0a0303", glow: "rgba(255, 120, 120, 0.4)" },
   { name: "MONO", fg: "#e8e8e8", bright: "#ffffff", mid: "#b3b3b3", dim: "#808080", border: "#7c7c7c", panel: "#0e0e0e", deep: "#0b0b0b", bg0: "#151515", bg1: "#060606", glow: "rgba(230, 230, 230, 0.35)" },
   { name: "HALLOWEEN", fg: "#ff9a3c", bright: "#ffd9a0", mid: "#d97b2a", dim: "#b07030", border: "#6d3fa0", panel: "#140a04", deep: "#0e0803", bg0: "#1a0e05", bg1: "#0a0503", glow: "rgba(255, 150, 50, 0.45)" },
+  // v7: Frozen Pine. hatCap / hatFur are hat-only tokens - a palette without
+  // them falls back to fg for the cap and bright for the fur.
+  { name: "CHRISTMAS", fg: "#e8483f", bright: "#ffe9c9", mid: "#cf5b52", dim: "#b06f67", border: "#2f6b6b", panel: "#071210", deep: "#030a0a", bg0: "#0a1a1c", bg1: "#030a0c", glow: "rgba(150, 220, 255, 0.34)", hatCap: "#c81027", hatFur: "#eef6ff" },
 ];
 
 function swatchBg(p) {
@@ -537,7 +540,7 @@ function swatchBg(p) {
     p.mid + " 50% 75%, " + p.dim + " 75% 100%)";
 }
 let curPalObj = null;
-let halloweenPrev = null;
+let prevFestivePalette = null;
 function applyPalette(p) {
   curPalObj = p;
   const r = document.documentElement.style;
@@ -551,18 +554,31 @@ function applyPalette(p) {
   r.setProperty("--bg0", p.bg0);
   r.setProperty("--bg1", p.bg1);
   r.setProperty("--glow", p.glow);
+  // hat-only tokens, with a fallback so no other palette has to declare them
+  r.setProperty("--fg-hat-fur", p.hatFur || p.bright);
+  r.setProperty("--fg-hat-cap", p.hatCap || p.fg);
   // keep the log's dot-matrix readout in step with the new palette
   drawVerSegs(0, verAnim);
   drawChevrons();
 }
-function applyHalloween() {
-  const on = state.halloween && isOctober;
-  document.body.classList.toggle("halloween", on);
-  if (on) {
-    if (state.palette !== "HALLOWEEN") halloweenPrev = state.palette;
-    state.palette = "HALLOWEEN";
-  } else if (state.palette === "HALLOWEEN") {
-    state.palette = halloweenPrev || "PHOSPHOR";
+// One owner for both seasonal skins: it decides which season is live, which
+// body class is on, and how the palette resolves. Two setters each rewriting
+// state.palette ping-pong whenever both flags are true on disk.
+function festiveSeason() {
+  if (state.halloween && isOctober) return "HALLOWEEN";
+  if (state.christmas && isDecember) return "CHRISTMAS";
+  return null;
+}
+const isFestivePalette = (name) => name === "HALLOWEEN" || name === "CHRISTMAS";
+function applyFestive() {
+  const season = festiveSeason();
+  document.body.classList.toggle("halloween", season === "HALLOWEEN");
+  document.body.classList.toggle("christmas", season === "CHRISTMAS");
+  if (season) {
+    if (!isFestivePalette(state.palette)) prevFestivePalette = state.palette;
+    state.palette = season;
+  } else if (isFestivePalette(state.palette)) {
+    state.palette = prevFestivePalette || "PHOSPHOR";
   }
   applyPalette(PALETTES.find((p) => p.name === state.palette) || PALETTES[0]);
 }
@@ -607,7 +623,9 @@ function renderMotions(container, descEl) {
 }
 function renderPalettes(container, nameEl) {
   container.innerHTML = "";
-  PALETTES.filter((p) => p.name !== "HALLOWEEN" || isOctober).forEach((p) => {
+  PALETTES.filter((p) =>
+    (p.name !== "HALLOWEEN" || isOctober) && (p.name !== "CHRISTMAS" || isDecember)
+  ).forEach((p) => {
     const b = el("button", "swatch" + (state.palette === p.name ? " active" : ""));
     b.type = "button";
     b.title = p.name;
@@ -909,10 +927,16 @@ function renderSettings() {
     renderOptions(ls, SEASONS, () => state.leafSeasonOverride || "NONE",
       (n) => { state.leafSeasonOverride = n === "NONE" ? null : n; applyLeafSettings(); saveState(); }, lsd, SEASON_DESC);
 
-    if (isOctober) {
+    if (isOctober || isDecember) {
       panel.append(sectionHead("SEASONAL"));
-      panel.append(toggleRow("HALLOWEEN MODE", () => state.halloween,
-        (v) => { state.halloween = v; applyHalloween(); buildRat(state.rat); drawRatPreview(); saveState(); renderSettings(); }));
+      if (isOctober) {
+        panel.append(toggleRow("HALLOWEEN MODE", () => state.halloween,
+          (v) => { state.halloween = v; applyFestive(); buildRat(state.rat); drawRatPreview(); saveState(); renderSettings(); }));
+      }
+      if (isDecember) {
+        panel.append(toggleRow("CHRISTMAS MODE", () => state.christmas,
+          (v) => { state.christmas = v; applyFestive(); buildRat(state.rat); drawRatPreview(); saveState(); renderSettings(); }));
+      }
     }
   } else if (curTab === "PREFERENCES") {
     // PR1-10: the zoom-speed demo runs only while PREFERENCES is the
@@ -1188,7 +1212,7 @@ document.addEventListener("pointerdown", (e) => {
 // attention by fading the saturation of its siblings (see styles.css)
 
 // ---------- boot: apply the persisted look ----------
-applyHalloween();
+applyFestive();
 applyBg();
 applyCursorMode();
 applyFx();

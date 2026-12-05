@@ -67,7 +67,7 @@ function drawSpriteTile(ctx, id, px, py, tileSize, fill) {
   return true;
 }
 
-// Halloween mode: pumpkin-headed rat (same gate as applyHalloween)
+// Halloween mode: pumpkin-headed rat (same gate as applyFestive)
 function isHalloweenActive() {
   return state.halloween && isOctober;
 }

@@ -30,6 +30,7 @@ const DEFAULTS = {
   resolution: 1,
   renderMode: "POINTS",
   halloween: false,
+  christmas: true,
   leafEnabled: true,
   leafAnimation: "GENTLE",
   leafSeasonOverride: null,
@@ -77,6 +78,7 @@ const RAT_WORDS = {
   whiskerLen: ["tidy", "short", "neat", "standard", "long", "luxurious", "catfish"],
 };
 const isOctober = new Date().getMonth() === 9;
+const isDecember = new Date().getMonth() === 11;
 // F07: shared mobile detection (touch device or narrow viewport)
 function isMobileDevice() {
   return "ontouchstart" in window || window.innerWidth < 768;

@@ -21,7 +21,7 @@ const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789
 
 // Option name lists — must match settings.js / leaves.js / state.js
 const MOTION_NAMES = ["SPIN", "WAVE", "WALK", "SCUTTLE", "TUMBLE", "ORBIT", "BREATH"];
-const PALETTE_NAMES = ["PHOSPHOR", "AMBER", "ICE", "VAPOR", "BLOOD", "MONO", "HALLOWEEN"];
+const PALETTE_NAMES = ["PHOSPHOR", "AMBER", "ICE", "VAPOR", "BLOOD", "MONO", "HALLOWEEN", "CHRISTMAS"];
 const ENTRANCE_NAMES = ["MATERIALIZE", "RAIN", "POP", "NONE"];
 const RAMP_NAMES = ["MINIMAL", "CLASSIC", "GLYPH", "BLOCKS"];
 const BG_NAMES = ["CLASSIC", "PIXEL GRID", "STARFIELD", "PIXEL RAIN", "FALL LEAVES"];
@@ -331,15 +331,11 @@ function applyShareCode(code) {
   // Character ramp (read by shadeChar in rat.js)
   ramp = RAMPS[state.ramp] || RAMPS.GLYPH;
 
-  // Halloween mode (toggles body class + may override palette)
-  applyHalloween();
-
-  // Palette: if Halloween is active, force HALLOWEEN palette; otherwise use
-  // the shared palette. Use decoded.palette (not state.palette) because
-  // applyHalloween() above may have overwritten state.palette.
-  const targetPal = (state.halloween && isOctober) ? "HALLOWEEN" : decoded.palette;
-  state.palette = PALETTE_NAMES.includes(targetPal) ? targetPal : "PHOSPHOR";
-  applyPalette(PALETTES.find((p) => p.name === state.palette) || PALETTES[0]);
+  // Seasonal mode owns the body class and the palette resolution: a code that
+  // carries HALLOWEEN or CHRISTMAS out of season falls back to the previous
+  // palette instead of stranding the visitor on a seasonal skin.
+  state.palette = PALETTE_NAMES.includes(decoded.palette) ? decoded.palette : "PHOSPHOR";
+  applyFestive();
 
   // Background
   applyBg();

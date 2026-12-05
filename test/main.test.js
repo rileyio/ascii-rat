@@ -111,7 +111,7 @@ test.describe('Settings', () => {
     // Enable Halloween mode the same way the settings toggle does.
     await page.evaluate(() => {
       state.halloween = true;
-      applyHalloween();
+      applyFestive();
       buildRat(state.rat);
       saveState();
     });
