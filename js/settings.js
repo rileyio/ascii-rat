@@ -323,6 +323,7 @@ let previewLeavesCache = null;
 // The main screen's leaves are paused while Settings is open (PR1-5).
 function drawPreviewLeaves(ctx, W, H) {
   if (!state.leafEnabled) return;
+  if (typeof leavesAllowed === "function" && !leavesAllowed()) return; // winter rests
   if (typeof getActiveLeaves !== "function") return; // leaves.js not loaded yet
   // cache the species list; applyLeafSettings invalidates it on leaf changes
   const leaves = previewLeavesCache || (previewLeavesCache = getActiveLeaves());
@@ -908,6 +909,12 @@ function renderSettings() {
     panel.append(sectionHead("FALLING LEAVES"));
     panel.append(toggleRow("ENABLE FALLING LEAVES", () => state.leafEnabled,
       (v) => { state.leafEnabled = v; applyLeafSettings(); saveState(); }));
+    // Winter rests the leaf layer, so say why nothing falls instead of leaving
+    // a toggle that looks broken
+    if (typeof leavesAllowed === "function" && !leavesAllowed()) {
+      panel.append(el("div", "palname",
+        "WINTER SKY: SNOW INSTEAD - SET A SEASON OVERRIDE TO BRING LEAVES BACK"));
+    }
     panel.append(sectionHead("LEAF TYPE"));
     panel.append(leafSpeciesRow());
     panel.append(sectionHead("LEAF ANIMATION"));
