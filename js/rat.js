@@ -371,10 +371,12 @@ function buildRat(p) {
     sceneHasHat = true;
     const brimR = 0.92 * hs;         // must exceed the 0.72 * hs skull
     const bandHalf = 0.17 * hs;      // fur band: short cylinder shell, not a torus
-    // The band's lower edge sits on the ear tips, so the ears hang below the
-    // brim instead of hiding behind the cone. It tracks earSize (the cup discs
-    // reach 0.40 * earSize above the origin) so the ears stay clear at any size.
-    const crownY = headY + (0.64 + 0.4 * p.earSize) * hs + bandHalf;
+    // Seat the band on the skull: its lower edge (crownY - bandHalf) sits at
+    // 0.60 * hs above the head centre, right at the 0.60 * hs skull top, so the
+    // brim rests on / slightly overlaps the head instead of hovering. Ears may
+    // pierce the brim at large earSize; that is accepted as character, so hat
+    // placement does not track earSize.
+    const crownY = headY + 0.77 * hs;
     const bandDeep = 0.09 * hs;      // radial thickness
     const coneH = 1.15 * hs;
     const tilt = 0.55;
