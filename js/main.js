@@ -46,6 +46,9 @@ if (document.readyState === "loading") {
 let pcol = new Int32Array(0), prow = new Int32Array(0), pz = new Float32Array(0);
 let pnx = new Float32Array(0), pny = new Float32Array(0), pnz = new Float32Array(0);
 
+// santa hat part -> hatMask value, mirroring the .hatfur / .hatcap spans
+const hatId = (part) => part === "FUR" ? 1 : part === "CAP" ? 2 : 0;
+
 function frame(now) {
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
@@ -105,8 +108,13 @@ function frame(now) {
   }
   const cy = Math.cos(theta), sy = Math.sin(theta);
   const cp = Math.cos(ph), sp = Math.sin(ph);
-  // rows per world unit (vertical half-extent ~3.2 incl. legs/ears, width ~9 incl. tail)
-  const scale = dynZoom * Math.min((ROWS * 0.88) / 3.2, COLS * 0.96 / (9 * CHAR_ASPECT));
+  // rows per world unit. The frame follows the build's own vertical extent
+  // (sceneYMin/sceneYMax from buildRat): the santa hat grows the rat upward,
+  // so the old fixed 3.2 span clipped the pompom off the top of the stage.
+  // Width is unchanged: ~9 units incl. tail.
+  const sceneH = Math.max(3.2, sceneYMax - sceneYMin);
+  const sceneCy = (sceneYMax + sceneYMin) / 2;
+  const scale = dynZoom * Math.min((ROWS * 0.88) / sceneH, COLS * 0.96 / (9 * CHAR_ASPECT));
 
   // smooth zoom eases toward the wheel target
   if (state.smoothZoom) zoom += (zoomTarget - zoom) * Math.min(1, dt * 6 * state.zoomSpeed);
@@ -121,6 +129,7 @@ function frame(now) {
     // clear
     grid.fill(-1e9);
     carveMask.fill(0);
+    hatMask.fill(0);
 
     // POLYGON mode draws the wireframe mesh instead of the shaded point cloud
     const polygon = state.renderMode === "POLYGON";
@@ -158,7 +167,7 @@ function frame(now) {
 
       const col = Math.round(COLS / 2 + (x1 + xOff) * scale * CHAR_ASPECT);
       if (col < 0 || col >= COLS) continue;
-      const row = Math.round(ROWS / 2 - (y2 + yOff) * scale);
+      const row = Math.round(ROWS / 2 - (y2 - sceneCy + yOff) * scale);
       if (row < 0 || row >= ROWS) continue;
 
       if (polygon) {
@@ -187,9 +196,13 @@ function frame(now) {
         s = 0.5 + 0.5 * d;                 // lambert 0..1
         s = Math.pow(s, 0.85);
         if (z2 < -0.4) s *= 0.55;          // dim far side slightly (cheap depth cue)
+        // cap cells keep a brightness floor, so the cone does not flicker dark
+        // as the rat spins; fur and body are untouched
+        if (p.part === "CAP") s = 0.62 + 0.38 * s;
       }
       chars[idx] = shadeChar(s);
       carveMask[idx] = p.carve ? 1 : 0;
+      hatMask[idx] = hatId(p.part);
     }
 
     // POLYGON: draw the mesh edges, z-buffered per cell
@@ -201,6 +214,8 @@ function frame(now) {
         const z0 = pz[ia], z1 = pz[ib];
         const fa = cloud[ia].f, fb = cloud[ib].f;
         const ca = cloud[ia].carve, cb = cloud[ib].carve;
+        const pa = cloud[ia].part, pb = cloud[ib].part;
+        const hat = pa === pb ? hatId(pa) : 0;
         const dx = Math.abs(x1 - x0), dy = Math.abs(y1 - y0);
         const sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1;
         const steps = Math.max(dx, dy) || 1;
@@ -219,9 +234,11 @@ function frame(now) {
                         ((pnz[ia] + pnz[ib]) * 0.5) * LIGHT[2];
               s = Math.pow(0.5 + 0.5 * d, 0.85);
               if (z < -0.4) s *= 0.55;      // dim far side, like the point cloud
+              if (pa === "CAP" && pb === "CAP") s = 0.62 + 0.38 * s;
             }
             chars[idx] = shadeChar(s);
             carveMask[idx] = ca && cb ? 1 : 0;
+            hatMask[idx] = hat;
           }
           if (k === steps) break;
           const e2 = 2 * err;
@@ -232,9 +249,10 @@ function frame(now) {
     }
 
     // build frame, clearing unused cells (outHtml escapes and wraps carved-face
-    // cells in negative-color spans; out stays plain for the fast textContent path)
+    // cells in negative-color spans and hat cells in their own tone; out stays
+    // plain for the fast textContent path)
     const escCh = (ch) => ch === "&" ? "&amp;" : ch === "<" ? "&lt;" : ch === ">" ? "&gt;" : ch;
-    let out = "", outHtml = "", anyCarve = false;
+    let out = "", outHtml = "", anyCarve = false, anyHat = false;
     for (let r = 0; r < ROWS; r++) {
       const start = r * COLS;
       for (let c = 0; c < COLS; c++) {
@@ -245,6 +263,10 @@ function frame(now) {
         if (carveMask[idx]) {
           anyCarve = true;
           outHtml += '<span class="carve">' + escCh(ch) + "</span>";
+        } else if (hatMask[idx]) {
+          anyHat = true;
+          outHtml += '<span class="' + (hatMask[idx] === 2 ? "hatcap" : "hatfur") + '">' +
+            escCh(ch) + "</span>";
         } else {
           outHtml += escCh(ch);
         }
@@ -253,8 +275,8 @@ function frame(now) {
     }
 
     if (party) {
-      // rainbow waves: each line rides its own hue (carved-face cells keep
-      // their negative colors via the nested .carve span)
+      // rainbow waves: each line rides its own hue (carved-face and hat cells
+      // keep their own colors via the nested spans)
       pre.innerHTML = outHtml
         .split("\n")
         .map((ln, r) => {
@@ -262,7 +284,7 @@ function frame(now) {
           return '<span style="color:hsl(' + h + ', 95%, 68%)">' + ln + "</span>";
         })
         .join("\n");
-    } else if (anyCarve) {
+    } else if (anyCarve || anyHat) {
       pre.innerHTML = outHtml;
     } else {
       pre.textContent = out;

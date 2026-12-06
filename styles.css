@@ -72,6 +72,16 @@ pre .carve {
   color: var(--deep);
   text-shadow: none;
 }
+/* santa hat: fur and cap cells take their own palette tones; the tokens fall
+   back to bright / fg in every palette that does not declare them */
+pre .hatfur {
+  color: var(--fg-hat-fur);
+  text-shadow: 0 0 6px var(--fg-hat-fur), 0 0 14px var(--fg-hat-fur);
+}
+pre .hatcap {
+  color: var(--fg-hat-cap);
+  text-shadow: 0 0 6px var(--fg-hat-cap), 0 0 12px var(--fg-hat-cap);
+}
 .hint {
   margin-top: var(--space-lg);
   font-size: clamp(10px, 1.4vw, 13px);

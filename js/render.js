@@ -7,6 +7,7 @@ const pre = document.getElementById("screen");
 let grid = new Float32Array(COLS * ROWS);   // depth buffer
 let chars = new Array(COLS * ROWS).fill(" ");
 let carveMask = new Uint8Array(COLS * ROWS); // 1 = jack-o'-lantern carved-face cell
+let hatMask = new Uint8Array(COLS * ROWS);   // 1 = santa hat fur, 2 = hat cap
 
 const LIGHT = (() => {
   const l = [-0.45, 0.75, 0.6];
@@ -96,6 +97,7 @@ function setResolution(s) {
   grid = new Float32Array(COLS * ROWS);
   chars = new Array(COLS * ROWS).fill(" ");
   carveMask = new Uint8Array(COLS * ROWS);
+  hatMask = new Uint8Array(COLS * ROWS);
   fit();
 }
 setResolution(state.resolution || 1);

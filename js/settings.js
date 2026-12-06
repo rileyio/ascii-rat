@@ -415,7 +415,11 @@ function drawPreviewTo(cv) {
   const cp2 = Math.cos(ph), sp2 = Math.sin(ph);
   // project onto the character grid exactly like the main screen:
   // columns get scale*CHAR_ASPECT, rows get scale
-  scale = (gcols * 0.9 * scale) / (9 * CHAR_ASPECT);
+  // The santa hat grows the rat upward, so fit the height as well as the width
+  // and re-centre on the build's vertical midpoint (sceneYMin/sceneYMax).
+  const sceneH = Math.max(3.2, sceneYMax - sceneYMin);
+  const sceneCy = (sceneYMax + sceneYMin) / 2;
+  scale *= Math.min((grows * 0.9) / sceneH, gcols * 0.9 / (9 * CHAR_ASPECT));
   // POLYGON mode draws the wireframe mesh instead of the shaded point cloud
   const polygon = state.renderMode === "POLYGON";
   const cloud = polygon ? mpts : pts;
@@ -443,7 +447,7 @@ function drawPreviewTo(cv) {
     }
     const c2 = Math.round(gcols / 2 + (x1 + xOff) * scale * CHAR_ASPECT);
     if (c2 < 0 || c2 >= gcols) continue;
-    const r2 = Math.round(grows / 2 - (y2 + yOff) * scale);
+    const r2 = Math.round(grows / 2 - (y2 - sceneCy + yOff) * scale);
     if (r2 < 0 || r2 >= grows) continue;
     if (polygon) {
       // stash the projection + rotated normal; edges are drawn below
