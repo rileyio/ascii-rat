@@ -395,6 +395,7 @@ function drawPreviewTo(cv) {
   const depth = new Float32Array(gcols * grows).fill(-1e9);
   const shade = new Float32Array(gcols * grows);
   const carve = new Uint8Array(gcols * grows); // 1 = carved-face cell (drawn negative)
+  const hat = new Uint8Array(gcols * grows);   // 1 = hat fur, 2 = hat cap
   const theta = previewRot;
   let scale = previewZoom; // let: motion/entrance previews rescale this below
   // per-tab preview behaviour: each tab previews only the aspects it controls
@@ -415,11 +416,16 @@ function drawPreviewTo(cv) {
   const cp2 = Math.cos(ph), sp2 = Math.sin(ph);
   // project onto the character grid exactly like the main screen:
   // columns get scale*CHAR_ASPECT, rows get scale
-  // The santa hat grows the rat upward, so fit the height as well as the width
-  // and re-centre on the build's vertical midpoint (sceneYMin/sceneYMax).
-  const sceneH = Math.max(3.2, sceneYMax - sceneYMin);
-  const sceneCy = (sceneYMax + sceneYMin) / 2;
-  scale *= Math.min((grows * 0.9) / sceneH, gcols * 0.9 / (9 * CHAR_ASPECT));
+  // Only a build with the santa hat re-frames in both axes; every other build
+  // keeps the original width-only fit so off-season previews are unchanged.
+  let sceneCy = 0;
+  if (sceneHasHat) {
+    const sceneH = Math.max(3.2, sceneYMax - sceneYMin);
+    sceneCy = (sceneYMax + sceneYMin) / 2;
+    scale *= Math.min((grows * 0.9) / sceneH, gcols * 0.9 / (9 * CHAR_ASPECT));
+  } else {
+    scale = (gcols * 0.9 * scale) / (9 * CHAR_ASPECT);
+  }
   // POLYGON mode draws the wireframe mesh instead of the shaded point cloud
   const polygon = state.renderMode === "POLYGON";
   const cloud = polygon ? mpts : pts;
@@ -469,9 +475,12 @@ function drawPreviewTo(cv) {
       const ny2 = p.ny * cp2 - nz1 * sp2;
       const nz2 = p.ny * sp2 + nz1 * cp2;
       s = 0.5 + 0.5 * (nx1 * LIGHT[0] + ny2 * LIGHT[1] + nz2 * LIGHT[2]);
+      // cap cells keep the same brightness floor as the stage
+      if (p.part === "CAP") s = 0.62 + 0.38 * s;
     }
     shade[idx] = Math.max(0.05, Math.min(1, s));
     carve[idx] = p.carve ? 1 : 0;
+    hat[idx] = hatId(p.part);
   }
   // POLYGON: draw the mesh edges into the cell grid, z-buffered per cell
   if (polygon) {
@@ -482,6 +491,8 @@ function drawPreviewTo(cv) {
       const z0 = pvz[ia], z1 = pvz[ib];
       const fa = cloud[ia].f, fb = cloud[ib].f;
       const ca = cloud[ia].carve, cb = cloud[ib].carve;
+      const pa = cloud[ia].part, pb = cloud[ib].part;
+      const hatCell = pa === pb ? hatId(pa) : 0;
       const dx = Math.abs(x1 - x0), dy = Math.abs(y1 - y0);
       const sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1;
       const steps = Math.max(dx, dy) || 1;
@@ -499,9 +510,11 @@ function drawPreviewTo(cv) {
                       ((pvny[ia] + pvny[ib]) * 0.5) * LIGHT[1] +
                       ((pvnz[ia] + pvnz[ib]) * 0.5) * LIGHT[2];
             s = 0.5 + 0.5 * d;
+            if (pa === "CAP" && pb === "CAP") s = 0.62 + 0.38 * s;
           }
           shade[idx] = Math.max(0.05, Math.min(1, s));
           carve[idx] = ca && cb ? 1 : 0;
+          hat[idx] = hatCell;
         }
         if (k === steps) break;
         const e2 = 2 * err;
@@ -526,6 +539,10 @@ function drawPreviewTo(cv) {
         ctx.fillStyle = pal.bright;
         ctx.fillRect(c2 * cellW, r2 * cellH, cellW, cellH);
         ctx.fillStyle = pal.deep;
+      } else if (hat[idx]) {
+        // match the stage's .hatfur / .hatcap palette tokens, with the same
+        // fallbacks every non-holiday palette relies on
+        ctx.fillStyle = hat[idx] === 2 ? (pal.hatCap || pal.fg) : (pal.hatFur || pal.bright);
       } else {
         const ci = Math.min(3, Math.max(0, Math.round(shade[idx] * 3)));
         ctx.fillStyle = palCols[ci];

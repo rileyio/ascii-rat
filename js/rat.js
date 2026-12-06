@@ -18,10 +18,15 @@ const pts = []; // {x,y,z, nx,ny,nz, f?} f = forced shade
 const mpts = [];
 const medges = [];
 
-// Vertical extent of the last build, in world units. The camera frames the rat
-// by this instead of a fixed span: the santa hat grows the rat upward, and a
-// fixed span clipped the pompom off the top of the stage.
+// Vertical extent of the last build, in world units. Only a build that emitted
+// the santa hat is framed by this instead of the fixed 3.2 span: the hat grows
+// the rat upward, and a fixed span clipped the pompom off the top of the stage.
 let sceneYMin = -1.6, sceneYMax = 1.6;
+// True only when the last build actually emitted the santa hat. The stage and
+// previews keep the old fixed 3.2 / y=0 framing for every other build.
+let sceneHasHat = false;
+// santa hat part -> per-cell hat id, shared by the stage, mesh and previews
+const hatId = (part) => part === "FUR" ? 1 : part === "CAP" ? 2 : 0;
 
 const rand = (a, b) => a + Math.random() * (b - a);
 
@@ -112,6 +117,7 @@ function buildRat(p) {
   pts.length = 0;
   mpts.length = 0;
   medges.length = 0;
+  sceneHasHat = false;
   // point count scales with the render resolution squared so a finer
   // character grid keeps the same coverage per cell
   const res = state.resolution || 1;
@@ -362,9 +368,13 @@ function buildRat(p) {
   // renderer can colour them separately. Everything goes into BOTH clouds: a
   // part that feeds only pts vanishes in POLYGON mode (this bug shipped in v6.1.0).
   if (festiveSeason() === "CHRISTMAS") {
+    sceneHasHat = true;
     const brimR = 0.92 * hs;         // must exceed the 0.72 * hs skull
-    const crownY = headY + 0.52 * hs;
     const bandHalf = 0.17 * hs;      // fur band: short cylinder shell, not a torus
+    // The band's lower edge sits on the ear tips, so the ears hang below the
+    // brim instead of hiding behind the cone. It tracks earSize (the cup discs
+    // reach 0.40 * earSize above the origin) so the ears stay clear at any size.
+    const crownY = headY + (0.64 + 0.4 * p.earSize) * hs + bandHalf;
     const bandDeep = 0.09 * hs;      // radial thickness
     const coneH = 1.15 * hs;
     const tilt = 0.55;

@@ -46,9 +46,6 @@ if (document.readyState === "loading") {
 let pcol = new Int32Array(0), prow = new Int32Array(0), pz = new Float32Array(0);
 let pnx = new Float32Array(0), pny = new Float32Array(0), pnz = new Float32Array(0);
 
-// santa hat part -> hatMask value, mirroring the .hatfur / .hatcap spans
-const hatId = (part) => part === "FUR" ? 1 : part === "CAP" ? 2 : 0;
-
 function frame(now) {
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
@@ -108,12 +105,13 @@ function frame(now) {
   }
   const cy = Math.cos(theta), sy = Math.sin(theta);
   const cp = Math.cos(ph), sp = Math.sin(ph);
-  // rows per world unit. The frame follows the build's own vertical extent
-  // (sceneYMin/sceneYMax from buildRat): the santa hat grows the rat upward,
-  // so the old fixed 3.2 span clipped the pompom off the top of the stage.
-  // Width is unchanged: ~9 units incl. tail.
-  const sceneH = Math.max(3.2, sceneYMax - sceneYMin);
-  const sceneCy = (sceneYMax + sceneYMin) / 2;
+  // rows per world unit. Only a build with the santa hat follows its own
+  // vertical extent (sceneHasHat): the hat grows the rat upward, so the old
+  // fixed 3.2 span clipped the pompom off the top. Every other build keeps the
+  // exact 3.2 / y=0 framing it had before the hat landed. Width is unchanged:
+  // ~9 units incl. tail.
+  const sceneH = sceneHasHat ? Math.max(3.2, sceneYMax - sceneYMin) : 3.2;
+  const sceneCy = sceneHasHat ? (sceneYMax + sceneYMin) / 2 : 0;
   const scale = dynZoom * Math.min((ROWS * 0.88) / sceneH, COLS * 0.96 / (9 * CHAR_ASPECT));
 
   // smooth zoom eases toward the wheel target
