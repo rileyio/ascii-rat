@@ -961,6 +961,21 @@ function renderSettings() {
     renderOptions(ls, SEASONS, () => state.leafSeasonOverride || "NONE",
       (n) => { state.leafSeasonOverride = n === "NONE" ? null : n; applyLeafSettings(); saveState(); }, lsd, SEASON_DESC);
 
+    // Snow is its own layer, but its switches belong with the other weather.
+    panel.append(sectionHead("SNOWFLAKES"));
+    panel.append(toggleRow("ENABLE SNOWFALL", () => state.snowEnabled,
+      (v) => { state.snowEnabled = v; applySnowSettings(); saveState(); }));
+    // Snow only falls in Christmas mode; say so instead of leaving three
+    // controls that appear to do nothing out of season.
+    if (typeof snowAllowed === "function" && !snowAllowed()) {
+      panel.append(el("div", "palname",
+        "CHRISTMAS MODE: SNOW FALLS - PREVIEW CHRISTMAS OR WAIT FOR DECEMBER"));
+    }
+    panel.append(sliderRow("SNOW AMOUNT", 5, 50, 1, () => state.snowAmount,
+      (v) => { state.snowAmount = v; applySnowSettings(); saveState(); }, (v) => v));
+    panel.append(sliderRow("SNOWFALL SPEED", 4, 20, 1, () => state.snowSpeed,
+      (v) => { state.snowSpeed = v; applySnowSettings(); saveState(); }, (v) => v + "s"));
+
     // SEASONAL is always present: the preview is how you look at a season out
     // of its month, and the toggles are each month's own opt-out.
     panel.append(sectionHead("SEASONAL"));

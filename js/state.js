@@ -38,6 +38,9 @@ const DEFAULTS = {
   leafSize: 16,
   leafSpeed: 8,
   leafCount: 15,
+  snowEnabled: true,
+  snowAmount: 40,
+  snowSpeed: 10,
 };
 let state = JSON.parse(JSON.stringify(DEFAULTS));
 (function loadState() {
