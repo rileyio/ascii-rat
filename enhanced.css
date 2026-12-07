@@ -1,0 +1,140 @@
+/* RAT-ENHANCED MODE — standalone theme for enhanced.html (does not touch styles.css).
+   Phosphor-green terminal look, one pane per sampled direction. */
+:root {
+  --fg: #8effa5;
+  --fg-bright: #b6ffc6;
+  --fg-mid: #6fdc8b;
+  --fg-dim: #5da873;
+  --border: #2f7a4b;
+  --bg0: #0d1a12;
+  --bg1: #050807;
+  --glow: rgba(70, 255, 130, 0.45);
+  --carve: #ffb000;
+  --hatfur: #eef6ff;
+  --hatcap: #c81027;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body {
+  margin: 0;
+  background: radial-gradient(120% 90% at 50% 0%, var(--bg0), var(--bg1));
+  color: var(--fg);
+  font-family: ui-monospace, Menlo, Consolas, "Courier New", monospace;
+  overflow: hidden;
+}
+h1 {
+  margin: 0;
+  padding: 10px 14px 8px;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 6px;
+  color: var(--fg-bright);
+  text-shadow: 0 0 8px var(--glow);
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+h1 .sub {
+  float: right;
+  font-size: 10px;
+  letter-spacing: 1px;
+  color: var(--fg-dim);
+  font-weight: 400;
+  padding-top: 4px;
+}
+#panes {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  padding: 8px;
+  height: calc(100vh - 46px);
+}
+@media (max-width: 900px) {
+  #panes { grid-template-columns: 1fr; grid-template-rows: repeat(3, 1fr); }
+}
+.pane {
+  border: 1px solid var(--border);
+  background: linear-gradient(180deg, rgba(13, 26, 18, 0.55), rgba(5, 8, 7, 0.9));
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  box-shadow: inset 0 0 24px rgba(0, 0, 0, 0.55);
+}
+.pane header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  font-size: 11px;
+  letter-spacing: 2px;
+  color: var(--fg-dim);
+  border-bottom: 1px solid var(--border);
+  user-select: none;
+}
+.pane header .pname { color: var(--fg-bright); text-shadow: 0 0 6px var(--glow); }
+.pane header .pfps { margin-left: auto; color: var(--fg-bright); }
+.pane header .pbadge { color: var(--fg-mid); border: 1px solid var(--border); padding: 0 5px; }
+.pane header .pbtn {
+  font: inherit;
+  color: var(--fg-dim);
+  background: none;
+  border: 1px solid var(--border);
+  padding: 0 6px;
+  cursor: pointer;
+  letter-spacing: 1px;
+}
+.pane header .pbtn.on { color: var(--fg-bright); border-color: var(--fg-bright); }
+.pane header .pbtn:hover { color: var(--fg-bright); }
+.pane .stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+/* CRT scanlines + vignette per pane (pure decoration, pointer-transparent) */
+.pane .stage::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    repeating-linear-gradient(0deg, rgba(0, 0, 0, 0.22) 0 1px, transparent 1px 3px),
+    radial-gradient(120% 100% at 50% 45%, transparent 55%, rgba(0, 0, 0, 0.5));
+}
+.pane .missing {
+  color: var(--fg-dim);
+  font-size: 12px;
+  letter-spacing: 2px;
+  animation: blink 1.2s steps(2) infinite;
+}
+@keyframes blink { 50% { opacity: 0.25; } }
+
+pre.chargrid {
+  margin: 0;
+  padding: 0;
+  line-height: 1;
+  white-space: pre;
+  font-family: ui-monospace, Menlo, Consolas, "Courier New", monospace;
+  color: var(--fg);
+  text-shadow: 0 0 6px var(--glow);
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+}
+pre.chargrid:active { cursor: grabbing; }
+pre.chargrid .carve { color: var(--carve); text-shadow: 0 0 8px rgba(255, 176, 0, 0.8); }
+pre.chargrid .hatfur { color: var(--hatfur); }
+pre.chargrid .hatcap { color: var(--hatcap); }
+
+canvas.wire {
+  image-rendering: pixelated;
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+}
+canvas.wire:active { cursor: grabbing; }

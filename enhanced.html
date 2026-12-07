@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ASCII Rat — Enhanced Mode Concepts</title>
+    <link rel="stylesheet" href="enhanced.css" />
+  </head>
+  <body>
+    <h1>RAT &mdash; E N H A N C E D &nbsp;M O D E
+      <span class="sub">concept sampler &middot; drag a pane to spin &middot; scroll to zoom &middot; space pauses</span>
+    </h1>
+    <main id="panes"></main>
+
+    <!-- shared model + persisted state (no render.js/main.js/settings.js: the
+         enhanced harness in common.js drives the frame loop itself) -->
+    <script src="js/state.js"></script>
+    <script src="js/rat.js"></script>
+    <script src="js/enhanced/common.js"></script>
+    <!-- one module per sampled direction; each registers into window.EnhancedDirs -->
+    <script src="js/enhanced/deepfield.js"></script>
+    <script src="js/enhanced/wireframe.js"></script>
+    <script src="js/enhanced/blueprint.js"></script>
+  </body>
+</html>
