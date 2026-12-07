@@ -376,7 +376,7 @@ function frame(now) {
 
   // wind field: the same rAF clock, throttled to 30 Hz inside drawWind. Held
   // still while a modal covers the stage, like the stage render above.
-  drawWind(now, dt, settingsOpen || document.getElementById("overlay").classList.contains("show"));
+  drawWind(now, dt, settingsOpen || overlay.classList.contains("show"));
 
   requestAnimationFrame(frame);
 }

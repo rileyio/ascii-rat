@@ -12,7 +12,7 @@
 // resolver in state.js, so the wind, the snow, the palette and the rat all
 // answer the same December / season-preview switch.
 const WIND_GLYPHS = ["\u00B7", "'", ",", "\u02D9"];
-const WIND_CELL_W = 11;          // cells follow the stage's monospace rhythm
+const WIND_CELL_W = 11;          // cells sit on a fixed grid, not the stage's
 const WIND_CELL_H = 15;
 // Baked alpha per intensity bucket: four base levels the wave can pick, then
 // two brighter ones the pointer reveal uses.
@@ -47,16 +47,23 @@ function windReducedMotion() {
 }
 
 // Ice-blue tint, resolved from the active palette once per palette change
-// (applyPalette notifies us), never per frame.
+// (applyPalette notifies us), never per frame. The palette's glow token carries
+// the ice blue; its alpha is stripped because cell alpha is baked into the
+// atlas separately.
 function resolveWindTint() {
   const pal = typeof curPalObj !== "undefined" ? curPalObj : null;
-  windTint = (pal && (pal.hatFur || pal.bright || pal.fg)) || "#eef6ff";
+  let tint = pal && pal.glow ? pal.glow : null;
+  if (tint) {
+    const m = /rgba?\(([^)]*)\)/.exec(tint);
+    if (m) tint = "rgb(" + m[1].split(",").slice(0, 3).join(",") + ")";
+  }
+  windTint = tint || (pal && (pal.bright || pal.fg)) || "#9fdcff";
 }
 
-// Glyph metrics come from the stage's own monospace font, so the field shares
-// the screen's texture. The stage type shrinks to 6px on a narrow screen, where
-// a tick that small would vanish, so the glyph keeps a legible floor inside the
-// fixed 11x15 cell.
+// The glyph takes its font family from the stage's own monospace face, but the
+// cell pitch is a fixed 11x15: the field is its own grid, not the stage's
+// character grid. The stage type shrinks to 6px on a narrow screen, where a
+// tick that small would vanish, so the glyph keeps a legible 10px floor.
 function windFont() {
   const screenEl = document.getElementById("screen");
   const cs = screenEl ? getComputedStyle(screenEl) : null;
@@ -90,6 +97,17 @@ function bakeWindAtlas() {
     }
   }
   windAtlas = atlas;
+}
+
+// Coalesce resize events through a one-shot rAF: a drag-resize would otherwise
+// rebuild the phase arrays and rebake the atlas on every event.
+let windResizeRaf = 0;
+function resizeWindSoon() {
+  if (windResizeRaf) return;
+  windResizeRaf = requestAnimationFrame(() => {
+    windResizeRaf = 0;
+    resizeWind();
+  });
 }
 
 // Rebuild the canvas backing store and the per-cell wave phases.
@@ -143,7 +161,7 @@ function createWind() {
   resolveWindTint();
   resizeWind();
 
-  window.addEventListener("resize", resizeWind);
+  window.addEventListener("resize", resizeWindSoon);
   // Touch-only devices skip the reveal entirely: no listener, no hover pass.
   windHover = !(window.matchMedia && window.matchMedia("(pointer: coarse)").matches);
   if (windHover) {
@@ -216,7 +234,9 @@ function drawWind(now, dt, suspended) {
         const d2 = dx * dx + dy * dy;
         if (d2 < r2) {
           const f = 1 - Math.sqrt(d2) / WIND_RADIUS;
-          const lift = WIND_HOVER * f * f;
+          // linear falloff: the reveal spans most of the 80px radius, not just
+          // its centre
+          const lift = WIND_HOVER * f;
           if (lift > 0.16) level = topLevel;
           else if (lift > 0.055) level = topLevel - 1;
         }
@@ -249,7 +269,11 @@ function windPaletteChanged() {
 
 // Cleanup: drop the canvas, listeners and scratch arrays.
 function cleanupWind() {
-  window.removeEventListener("resize", resizeWind);
+  window.removeEventListener("resize", resizeWindSoon);
+  if (windResizeRaf) {
+    cancelAnimationFrame(windResizeRaf);
+    windResizeRaf = 0;
+  }
   window.removeEventListener("pointermove", windPointerMove);
   window.removeEventListener("pointerout", windPointerOut);
   if (windCanvas) windCanvas.remove();
