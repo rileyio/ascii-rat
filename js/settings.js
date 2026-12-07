@@ -968,8 +968,9 @@ function renderSettings() {
     // Snow only falls in Christmas mode; say so instead of leaving three
     // controls that appear to do nothing out of season.
     if (typeof snowAllowed === "function" && !snowAllowed()) {
-      panel.append(el("div", "palname",
-        "CHRISTMAS MODE: SNOW FALLS - PREVIEW CHRISTMAS OR WAIT FOR DECEMBER"));
+      panel.append(el("div", "palname", isDecember
+        ? "CHRISTMAS MODE: SNOW FALLS - TURN CHRISTMAS MODE ON BELOW"
+        : "CHRISTMAS MODE: SNOW FALLS - PREVIEW CHRISTMAS OR WAIT FOR DECEMBER"));
     }
     panel.append(sliderRow("SNOW AMOUNT", 5, 50, 1, () => state.snowAmount,
       (v) => { state.snowAmount = v; applySnowSettings(); saveState(); }, (v) => v));
