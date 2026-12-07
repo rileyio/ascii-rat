@@ -38,6 +38,10 @@ initLeaves();
 // flakes are CSS animations, and applySnowSettings() is a no-op off-season.
 applySnowSettings();
 
+// Initialize wind system (wind.js has loaded by now). The canvas is drawn from
+// frame() below on a 30 Hz accumulator; applyWindSettings() is a no-op off-season.
+applyWindSettings();
+
 // Run after all scripts are loaded
 if (document.readyState === "loading") {
   document.addEventListener("DOMContentLoaded", initMain);
@@ -369,6 +373,10 @@ function frame(now) {
       }
     }
   }
+
+  // wind field: the same rAF clock, throttled to 30 Hz inside drawWind. Held
+  // still while a modal covers the stage, like the stage render above.
+  drawWind(now, dt, settingsOpen || document.getElementById("overlay").classList.contains("show"));
 
   requestAnimationFrame(frame);
 }

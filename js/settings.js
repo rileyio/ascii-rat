@@ -590,6 +590,8 @@ function applyPalette(p) {
   // keep the log's dot-matrix readout in step with the new palette
   drawVerSegs(0, verAnim);
   drawChevrons();
+  // the wind glyph tint is resolved from the palette here, once per change
+  if (typeof windPaletteChanged === "function") windPaletteChanged();
 }
 // Applying a season: festiveSeason() itself lives in state.js, next to the
 // date gates, so the rat, the maze and the snow all resolve it the same way.
@@ -601,6 +603,8 @@ function applyFestive() {
   // Snow answers the same resolver: any season change mounts or clears the
   // layer here, so the December toggle and the season preview both work live.
   if (typeof applySnowSettings === "function") applySnowSettings();
+  // Wind rides the same resolver: it mounts and clears beside the snow.
+  if (typeof applyWindSettings === "function") applyWindSettings();
   if (season) {
     if (!isFestivePalette(state.palette)) prevFestivePalette = state.palette;
     state.palette = season;
