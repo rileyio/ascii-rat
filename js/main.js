@@ -301,23 +301,17 @@ function frame(now) {
       for (let c = 0; c < COLS; c++) {
         const idx = start + c;
         if (grid[idx] === -1e9) {
-          // hold the reference through empty frames too, so a silhouette cell
-          // cannot blink off for one frame while the real edge is still there
-          // (points only: a polygon edge is already continuous)
-          if (hyst && !polygon && hystChars[idx] !== " ") {
-            chars[idx] = hystChars[idx];
-            carveMask[idx] = hystCarve[idx];
-            hatMask[idx] = hystHat[idx];
-          } else {
-            chars[idx] = " ";
-            // the reference only moves on a refresh frame, so an empty frame
-            // seen at 60 fps but not at 30 fps cannot change what is retained
-            if (!hyst) {
-              hystChars[idx] = " ";
-              hystDepth[idx] = -1e9;
-              hystCarve[idx] = 0;
-              hystHat[idx] = 0;
-            }
+          // An empty cell always clears immediately: holding the reference
+          // here leaves a trailing remnant of the rat during fast spins.
+          // The reference arrays stay frozen until the next refresh tick, so
+          // this output does not depend on how many frames were drawn (30 vs
+          // 60 fps stay identical).
+          chars[idx] = " ";
+          if (!hyst) {
+            hystChars[idx] = " ";
+            hystDepth[idx] = -1e9;
+            hystCarve[idx] = 0;
+            hystHat[idx] = 0;
           }
         } else if (hyst && hystChars[idx] !== " " &&
                    grid[idx] <= hystDepth[idx] + HYST) {
