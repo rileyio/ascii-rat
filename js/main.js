@@ -54,6 +54,16 @@ if (document.readyState === "loading") {
 let pcol = new Int32Array(0), prow = new Int32Array(0), pz = new Float32Array(0);
 let pnx = new Float32Array(0), pny = new Float32Array(0), pnz = new Float32Array(0);
 
+// A geometry rebuild starts a genuinely new rat, so the previous build's cells
+// must not ghost into it. buildRat lives in rat.js; wrap it here (every caller
+// resolves the global name after load) to drop the frame hysteresis with it.
+const buildRatCore = buildRat;
+buildRat = function (p) {
+  buildRatCore(p);
+  resetHysteresis();
+};
+let frameHystMode = state.renderMode;
+
 // shared idle-motion state (pose helpers live in settings.js, loaded first)
 const idleClock = createPoseClock(motion);
 
@@ -132,6 +142,12 @@ function frame(now) {
 
     // POLYGON mode draws the wireframe mesh instead of the shaded point cloud
     const polygon = state.renderMode === "POLYGON";
+    // a mode switch swaps geometry semantics (cells vs mesh edges), so the old
+    // frame's cells cannot act as the incumbent for the new one
+    if (state.renderMode !== frameHystMode) {
+      frameHystMode = state.renderMode;
+      resetHysteresis();
+    }
     const cloud = polygon ? mpts : pts;
     if (polygon && pcol.length < cloud.length) {
       pcol = new Int32Array(cloud.length); prow = new Int32Array(cloud.length);
@@ -179,6 +195,9 @@ function frame(now) {
       }
 
       const idx = row * COLS + col;
+      // strict greater-than: on an exact depth tie the first (lowest-index)
+      // point keeps the cell, so a tie resolves the same way every frame; the
+      // mesh-edge pass below uses the same rule
       if (z2 <= grid[idx]) continue;
       grid[idx] = z2;
 
@@ -194,7 +213,13 @@ function frame(now) {
         const d = nx1 * LIGHT[0] + ny2 * LIGHT[1] + nz2 * LIGHT[2];
         s = 0.5 + 0.5 * d;                 // lambert 0..1
         s = Math.pow(s, 0.85);
-        if (z2 < -0.4) s *= 0.55;          // dim far side slightly (cheap depth cue)
+        // smooth depth falloff: no change in front of the old -0.4 band edge,
+        // then eases to the same 0.55 floor by the back of the body instead of
+        // popping as a surface crosses a hard threshold
+        if (z2 < -0.4) {
+          const u = Math.min(1, (-0.4 - z2) * 1.1);
+          s *= 1 - 0.45 * u * u * (3 - 2 * u);
+        }
         // cap cells keep a brightness floor, so the cone does not flicker dark
         // as the rat spins; fur and body are untouched
         if (p.part === "CAP") s = 0.62 + 0.38 * s;
@@ -222,6 +247,8 @@ function frame(now) {
         for (let k = 0; k <= steps; k++) {
           const z = z0 + (z1 - z0) * (k / steps);
           const idx = y * COLS + x;
+          // strict greater-than on a depth tie keeps the first edge, matching
+          // the point pass
           if (z > grid[idx]) {
             grid[idx] = z;
             let s;
@@ -232,7 +259,11 @@ function frame(now) {
                         ((pny[ia] + pny[ib]) * 0.5) * LIGHT[1] +
                         ((pnz[ia] + pnz[ib]) * 0.5) * LIGHT[2];
               s = Math.pow(0.5 + 0.5 * d, 0.85);
-              if (z < -0.4) s *= 0.55;      // dim far side, like the point cloud
+              // same smooth falloff as the point cloud
+              if (z < -0.4) {
+                const u = Math.min(1, (-0.4 - z) * 1.1);
+                s *= 1 - 0.45 * u * u * (3 - 2 * u);
+              }
               if (pa === "CAP" && pb === "CAP") s = 0.62 + 0.38 * s;
             }
             chars[idx] = shadeChar(s);
@@ -252,11 +283,55 @@ function frame(now) {
     // plain for the fast textContent path)
     const escCh = (ch) => ch === "&" ? "&amp;" : ch === "<" ? "&lt;" : ch === ">" ? "&gt;" : ch;
     let out = "", outHtml = "", anyCarve = false, anyHat = false;
+    // Frame hysteresis: a cell keeps the reference glyph until the new winner
+    // beats the reference depth by HYST (is clearly in front of it). The
+    // reference refreshes every HYST_TICKS nominal 60 Hz ticks rather than
+    // every frame, so the retained glyph does not depend on how many frames
+    // were drawn (30 vs 60 fps stay identical) and retention is bounded.
+    // Rounding to the tick grid, not a float wall-time quotient, keeps a
+    // boundary from falling on one side for one rate and the other side for
+    // the other. Only runs while the view turns: a settled pose is already
+    // deterministic and must match the pre-T13 renderer exactly.
+    const win = Math.floor(Math.round(now / (1000 / 60)) / HYST_TICKS);
+    const refresh = win !== hystWin;
+    if (refresh) hystWin = win;
+    const hyst = !refresh && (dragging || Math.abs(velH) > 1e-3 || Math.abs(velV) > 1e-3);
     for (let r = 0; r < ROWS; r++) {
       const start = r * COLS;
       for (let c = 0; c < COLS; c++) {
         const idx = start + c;
-        if (grid[idx] === -1e9) chars[idx] = " ";
+        if (grid[idx] === -1e9) {
+          // hold the reference through empty frames too, so a silhouette cell
+          // cannot blink off for one frame while the real edge is still there
+          // (points only: a polygon edge is already continuous)
+          if (hyst && !polygon && hystChars[idx] !== " ") {
+            chars[idx] = hystChars[idx];
+            carveMask[idx] = hystCarve[idx];
+            hatMask[idx] = hystHat[idx];
+          } else {
+            chars[idx] = " ";
+            // the reference only moves on a refresh frame, so an empty frame
+            // seen at 60 fps but not at 30 fps cannot change what is retained
+            if (!hyst) {
+              hystChars[idx] = " ";
+              hystDepth[idx] = -1e9;
+              hystCarve[idx] = 0;
+              hystHat[idx] = 0;
+            }
+          }
+        } else if (hyst && hystChars[idx] !== " " &&
+                   grid[idx] <= hystDepth[idx] + HYST) {
+          // the challenger is not clearly in front of the reference: keep the
+          // reference glyph (and its masks) instead of flickering between them
+          chars[idx] = hystChars[idx];
+          carveMask[idx] = hystCarve[idx];
+          hatMask[idx] = hystHat[idx];
+        } else if (!hyst) {
+          hystChars[idx] = chars[idx];
+          hystDepth[idx] = grid[idx];
+          hystCarve[idx] = carveMask[idx];
+          hystHat[idx] = hatMask[idx];
+        }
         const ch = chars[idx];
         out += ch;
         if (carveMask[idx]) {
