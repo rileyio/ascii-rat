@@ -82,7 +82,11 @@ function frame(now) {
         velV = releaseFromV * (1 - f);
       }
     } else {
-      velH = targetH; velV = 0;
+      // Spin down immediately (entering WALK should not coast on), but ease it
+      // back up when leaving WALK: snapping the cruise speed back on rotates
+      // the rat on the first frame and undercuts the pose crossfade.
+      velH = targetH > velH ? velH + (targetH - velH) * Math.min(1, dt / POSE_FADE) : targetH;
+      velV = 0;
     }
     theta += velH * dt;
     pitch = Math.max(-0.9, Math.min(0.9, pitch + velV * dt));
@@ -93,12 +97,7 @@ function frame(now) {
   // ambient motion modes stack on top of drag/momentum state; the idle pose
   // rides the accumulated clock and eases across a mode change
   const pose = stepPose(idleClock, motion, dt);
-  const animT = pose.t;
-  const blending = pose.blend < 1;
-  const waveNew = pose.mode === "WAVE", pumpNew = pose.mode === "WALK";
-  const waveOld = blending && pose.fromMode === "WAVE";
-  const pumpOld = blending && pose.fromMode === "WALK";
-  const hasIdlePoint = waveNew || pumpNew || waveOld || pumpOld;
+  const idle = idleFramePose(pose);
   let ph = pitch + bob + pose.ph, dynZoom = zoom * pose.zoom, xOff = pose.xOff, yOff = pose.yOff;
   // POP entrance: springy scale-up overshoot
   if (ent < 1 && state.entrance === "POP") {
@@ -143,17 +142,18 @@ function frame(now) {
     for (let i = 0; i < cloud.length; i++) {
       const p = cloud[i];
       if (polygon) pcol[i] = -1; // stale projections must not draw
+      // WALK shifts the leg along the body X axis, so apply it before yaw
+      const x0 = idle && p.leg !== undefined ? p.x + idlePointX(idle, p) : p.x;
       // yaw around Y
-      const x1 = p.x * cy + p.z * sy;
-      const z1 = -p.x * sy + p.z * cy;
+      const x1 = x0 * cy + p.z * sy;
+      const z1 = -x0 * sy + p.z * cy;
       // pitch around X
       let y2 = p.y * cp - z1 * sp;
       const z2 = p.y * sp + z1 * cp;
-      // WAVE undulation + WALK leg pumps, eased across a mode change
-      if (hasIdlePoint) {
-        const oldDy = blending ? idlePointY(pose.fromMode, x1, z1, pose.fromT, p.tag) : 0;
-        const newDy = idlePointY(pose.mode, x1, z1, animT, p.tag);
-        y2 += blending ? oldDy + (newDy - oldDy) * pose.blend : newDy;
+      // WAVE undulation + WALK gait, eased across a mode change. Body/tail
+      // points get no WALK offset, so skip the lookup unless WAVE is involved.
+      if (idle && (idle.waveNew || idle.waveOld || p.leg !== undefined || p.head)) {
+        y2 += idlePointDy(idle, p, x1, z1);
       }
       // entrance animation point effects
       if (ent < 1) {

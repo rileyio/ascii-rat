@@ -28,6 +28,12 @@ let sceneHasHat = false;
 // santa hat part -> per-cell hat id, shared by the stage, mesh and previews
 const hatId = (part) => part === "FUR" ? 1 : part === "CAP" ? 2 : 0;
 
+// WALK gait contract: legs are indexed FL, FR, BL, BR. Diagonal pairs step
+// together, so FL+BR share phase 0 and FR+BL are antiphase. buildRat stamps the
+// index/phase on every leg point; the pose evaluator in settings.js reads the
+// same table, so the gait has one source of truth.
+const WALK_LEG_PHASE = [0, Math.PI, Math.PI, 0];
+
 const rand = (a, b) => a + Math.random() * (b - a);
 
 function ellipsoid(cx, cy, cz, rx, ry, rz, n, opts = {}) {
@@ -44,6 +50,9 @@ function ellipsoid(cx, cy, cz, rx, ry, rz, n, opts = {}) {
       nx: nx / nl, ny: ny / nl, nz: nz / nl,
       f: opts.force,
       tag: opts.tag,
+      leg: opts.leg,
+      phase: opts.phase,
+      foot: opts.foot,
       part: opts.part,
     });
   }
@@ -67,6 +76,9 @@ function meshEllipsoid(cx, cy, cz, rx, ry, rz, nu, nv, opts = {}) {
         nx: nx / nl, ny: ny / nl, nz: nz / nl,
         f: opts.force,
         tag: opts.tag,
+        leg: opts.leg,
+        phase: opts.phase,
+        foot: opts.foot,
         part: opts.part,
       });
     }
@@ -133,6 +145,10 @@ function buildRat(p) {
   meshEllipsoid(0, 0, 0, bodyRx, bodyRy, bodyRz, 26, 13);
   ellipsoid(-1.0 * len, 0.05, 0, 1.15 * len, 0.8 * chunk, 0.72 * chunk, n(1100));
   meshEllipsoid(-1.0 * len, 0.05, 0, 1.15 * len, 0.8 * chunk, 0.72 * chunk, 18, 10);
+
+  // Head group for the WALK counter-bob. Everything from here through the
+  // santa hat is tagged below, once both head branches and the hat have run.
+  const headBasePts = pts.length, headBaseMpts = mpts.length;
 
   // Halloween mode: the head becomes a jack-o'-lantern pumpkin
   const pumpkinHead = festiveSeason() === "HALLOWEEN";
@@ -470,18 +486,26 @@ function buildRat(p) {
     meshEllipsoid(tipX, tipY + pom * 0.6, tipZ, pom, pom, pom, 8, 5, { force: 1, part: "FUR" });
   }
 
-  // Legs (tagged FL/FR/BL/BR so WALK can animate the gait)
+  // Tag the head group (head/cheeks/pumpkin/ears/eyes/snout plus the santa
+  // hat) so WALK can counter-bob it. Flags are additive: no geometry changes.
+  for (let i = headBasePts; i < pts.length; i++) pts[i].head = 1;
+  for (let i = headBaseMpts; i < mpts.length; i++) mpts[i].head = 1;
+
+  // Legs (tagged FL/FR/BL/BR and indexed for the WALK gait; feet are flagged
+  // so they carry the full stride while the leg shaft follows part of it)
   const legRy = 0.55 * p.legLen;
   const legCy = -(0.4 * chunk + legRy);
   for (const [lx, fb] of [[0.75 * bodyRx, "F"], [-0.6 * bodyRx, "B"]]) {
     for (const side of [-1, 1]) {
       const tag = fb + (side < 0 ? "L" : "R");
-      ellipsoid(lx, legCy, side * 0.48 * chunk, 0.15, legRy, 0.15, n(170), { tag });
-      meshEllipsoid(lx, legCy, side * 0.48 * chunk, 0.15, legRy, 0.15, 7, 8, { tag });
+      const leg = (fb === "F" ? 0 : 2) + (side > 0 ? 1 : 0);
+      const phase = WALK_LEG_PHASE[leg];
+      ellipsoid(lx, legCy, side * 0.48 * chunk, 0.15, legRy, 0.15, n(170), { tag, leg, phase });
+      meshEllipsoid(lx, legCy, side * 0.48 * chunk, 0.15, legRy, 0.15, 7, 8, { tag, leg, phase });
       ellipsoid(lx + 0.12, legCy - legRy + 0.09, side * 0.48 * chunk,
-        0.16, 0.09, 0.13, n(60), { tag }); // foot
+        0.16, 0.09, 0.13, n(60), { tag, leg, phase, foot: 1 }); // foot
       meshEllipsoid(lx + 0.12, legCy - legRy + 0.09, side * 0.48 * chunk,
-        0.16, 0.09, 0.13, 6, 4, { tag }); // foot
+        0.16, 0.09, 0.13, 6, 4, { tag, leg, phase, foot: 1 }); // foot
     }
   }
 
@@ -512,7 +536,8 @@ function buildRat(p) {
     }
   })();
 
-  // Whiskers (skipped for pumpkin head)
+  // Whiskers (skipped for pumpkin head); they ride the head counter-bob too
+  const whiskBasePts = pts.length, whiskBaseMpts = mpts.length;
   if (!pumpkinHead) {
     const whiskX = headX + 0.25 * hs + 0.8 * p.snoutLen * hs - 0.15;
     for (const side of [-1, 1]) {
@@ -533,6 +558,8 @@ function buildRat(p) {
       }
     }
   }
+  for (let i = whiskBasePts; i < pts.length; i++) pts[i].head = 1;
+  for (let i = whiskBaseMpts; i < mpts.length; i++) mpts[i].head = 1;
 
   // vertical extent of the build, so the stage and the previews can frame a
   // tall head and the santa hat instead of clipping the pompom

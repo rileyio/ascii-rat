@@ -6,13 +6,28 @@
 // the animation by one bounded step instead of teleporting to the wall clock.
 const POSE_FADE = 0.25;        // seconds to ease between motion modes
 
+// WALK gait: one stride cycle per 2*PI/9 s, diagonal pairs in antiphase.
+// Each foot is planted for WALK_STANCE of the cycle and slides backward under
+// the body; the swing then carries it forward and up on a smoothstep arc.
+// Offsets are world units along the body's +X. The leg pose is evaluated once
+// per leg per frame, never per point.
+const WALK_RATE = 9;           // rad/s: 18 is the rate of diagonal footfalls
+const WALK_STRIDE = 0.34;      // full planted stride (foot travels +/- half)
+const WALK_LIFT = 0.20;        // foot rise at mid-swing
+const WALK_STANCE = 0.62;      // share of the cycle the foot stays planted
+const WALK_FOLLOW = 0.45;      // leg shaft follows this much of the foot
+const WALK_BOB = 0.035;        // body bob amplitude
+const WALK_BOB_RATE = 36;      // body bob at 2x the 18 rad/s step rate
+
 function idlePose(mode, t) {
   let ph = 0, xOff = 0, yOff = 0, zoom = 1;
   if (mode === "SCUTTLE") {
     yOff = 0.22 * Math.abs(Math.sin(t * 7));   // hop, hop
     ph = 0.05 * Math.sin(t * 14);              // body lean
   } else if (mode === "WALK") {
-    yOff = 0.05 * Math.abs(Math.sin(t * 18));  // body bob at step rate
+    // body bob at 2x the step rate; walkPose counter-bobs the head by the same
+    // amount so the skull stays level over the chest
+    yOff = WALK_BOB * Math.sin(t * WALK_BOB_RATE);
     ph = 0.03 * Math.sin(t * 18);              // slight stride lean
   } else if (mode === "TUMBLE") {
     ph = 0.55 * Math.sin(t * 1.2);             // slow full-body tumble
@@ -26,20 +41,82 @@ function idlePose(mode, t) {
   return { ph, xOff, yOff, zoom };
 }
 
-// smooth leg pump: max(0, sin) leaves a clamp kink at each step end
-function walkPump(x) {
-  return 0.5 + 0.5 * Math.sin(x);
+// One stride's leg offsets, computed per leg. Returns shaft arrays (dx/dy),
+// full foot arrays (fx/fy) and the head counter-bob. Feet carry the full
+// stride, the leg shaft a fraction so the leg leans rather than floats.
+function walkPose(t) {
+  const dx = new Float32Array(4), dy = new Float32Array(4);
+  const fx = new Float32Array(4), fy = new Float32Array(4);
+  for (let i = 0; i < 4; i++) {
+    let u = (t * WALK_RATE + WALK_LEG_PHASE[i]) / (Math.PI * 2);
+    u -= Math.floor(u);
+    let ox, oy;
+    if (u < WALK_STANCE) {
+      // planted: slide from front (+) to back (-) under the body
+      ox = WALK_STRIDE * (0.5 - u / WALK_STANCE);
+      oy = 0;
+    } else {
+      // swing: smoothstep forward, arc up and land softly
+      const q = (u - WALK_STANCE) / (1 - WALK_STANCE);
+      const e = q * q * (3 - 2 * q);
+      ox = WALK_STRIDE * (e - 0.5);
+      oy = WALK_LIFT * Math.sin(Math.PI * e);
+    }
+    fx[i] = ox; fy[i] = oy;
+    dx[i] = ox * WALK_FOLLOW; dy[i] = oy * WALK_FOLLOW;
+  }
+  return { dx, dy, fx, fy, head: -WALK_BOB * Math.sin(t * WALK_BOB_RATE) };
 }
 
-// per-point idle displacement: WAVE undulation + WALK leg pumps
-function idlePointY(mode, x1, z1, t, tag) {
-  let dy = 0;
-  if (mode === "WAVE") dy += 0.14 * Math.sin(x1 * 2.5 + t * 4 + z1 * 2);
-  if (mode === "WALK" && tag) {
-    const off = tag === "FL" || tag === "BR" ? 0 : Math.PI;
-    dy += 0.13 * walkPump(t * 9 + off);
+function waveDy(t, x1, z1) {
+  return 0.14 * Math.sin(x1 * 2.5 + t * 4 + z1 * 2);
+}
+
+// Per-frame idle state for the point loops. WALK's four legs are evaluated
+// once here; WAVE stays per-point because its phase depends on the point's
+// rotated position. `walkOld`/`waveOld` exist only while a crossfade runs.
+function idleFramePose(pose) {
+  const blending = pose.blend < 1;
+  const walkNew = pose.mode === "WALK";
+  const walkOld = blending && pose.fromMode === "WALK";
+  const waveNew = pose.mode === "WAVE";
+  const waveOld = blending && pose.fromMode === "WAVE";
+  if (!walkNew && !walkOld && !waveNew && !waveOld) return null;
+  return {
+    blend: pose.blend,
+    t: pose.t, oldT: pose.fromT,
+    waveNew, waveOld,
+    walkNew: walkNew ? walkPose(pose.t) : null,
+    walkOld: walkOld ? walkPose(pose.fromT) : null,
+  };
+}
+
+// WALK displacement along the body's +X, applied before the yaw rotation.
+// O(1) per point: tag -> leg index -> precomputed offset.
+function idlePointX(f, p) {
+  if (p.leg === undefined) return 0;
+  const nx = f.walkNew ? (p.foot ? f.walkNew.fx[p.leg] : f.walkNew.dx[p.leg]) : 0;
+  if (f.blend >= 1) return nx;
+  const ox = f.walkOld ? (p.foot ? f.walkOld.fx[p.leg] : f.walkOld.dx[p.leg]) : 0;
+  return ox + (nx - ox) * f.blend;
+}
+
+// WAVE undulation + WALK leg/foot/head offsets, eased across a mode change.
+function idlePointDy(f, p, x1, z1) {
+  let n = 0;
+  if (f.waveNew) n = waveDy(f.t, x1, z1);
+  else if (f.walkNew) {
+    if (p.leg !== undefined) n = p.foot ? f.walkNew.fy[p.leg] : f.walkNew.dy[p.leg];
+    else if (p.head) n = f.walkNew.head;
   }
-  return dy;
+  if (f.blend >= 1) return n;
+  let o = 0;
+  if (f.waveOld) o = waveDy(f.oldT, x1, z1);
+  else if (f.walkOld) {
+    if (p.leg !== undefined) o = p.foot ? f.walkOld.fy[p.leg] : f.walkOld.dy[p.leg];
+    else if (p.head) o = f.walkOld.head;
+  }
+  return o + (n - o) * f.blend;
 }
 
 function createPoseClock(mode) {
@@ -527,9 +604,7 @@ function drawPreviewTo(cv) {
   // POLYGON mode draws the wireframe mesh instead of the shaded point cloud
   const polygon = state.renderMode === "POLYGON";
   const cloud = polygon ? mpts : pts;
-  const blending = pose.blend < 1;
-  const hasIdlePoint = pose.mode === "WAVE" || pose.mode === "WALK" ||
-    (blending && (pose.fromMode === "WAVE" || pose.fromMode === "WALK"));
+  const idle = idleFramePose(pose);
   if (polygon && pvcol.length < cloud.length) {
     pvcol = new Int32Array(cloud.length); pvrow = new Int32Array(cloud.length);
     pvz = new Float32Array(cloud.length);
@@ -539,14 +614,13 @@ function drawPreviewTo(cv) {
     const p = cloud[i];
     if (polygon) pvcol[i] = -1; // stale projections must not draw
     if (ent < 1 && state.entrance === "MATERIALIZE" && p.b > ent) continue;
-    const x1 = p.x * cy2 + p.z * sy2;
-    const z1 = -p.x * sy2 + p.z * cy2;
+    const x0 = idle && p.leg !== undefined ? p.x + idlePointX(idle, p) : p.x;
+    const x1 = x0 * cy2 + p.z * sy2;
+    const z1 = -x0 * sy2 + p.z * cy2;
     let y2 = p.y * cp2 - z1 * sp2;
     const z2 = p.y * sp2 + z1 * cp2;
-    if (hasIdlePoint) {
-      const oldDy = blending ? idlePointY(pose.fromMode, x1, z1, pose.fromT, p.tag) : 0;
-      const newDy = idlePointY(pose.mode, x1, z1, pose.t, p.tag);
-      y2 += blending ? oldDy + (newDy - oldDy) * pose.blend : newDy;
+    if (idle && (idle.waveNew || idle.waveOld || p.leg !== undefined || p.head)) {
+      y2 += idlePointDy(idle, p, x1, z1);
     }
     if (ent < 1 && state.entrance === "RAIN") {
       const ep = Math.min(1, Math.max(0, (ent - p.b * 0.4) / 0.6));
