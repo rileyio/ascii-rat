@@ -598,6 +598,9 @@ function applyFestive() {
   const season = festiveSeason();
   document.body.classList.toggle("halloween", season === "HALLOWEEN");
   document.body.classList.toggle("christmas", season === "CHRISTMAS");
+  // Snow answers the same resolver: any season change mounts or clears the
+  // layer here, so the December toggle and the season preview both work live.
+  if (typeof applySnowSettings === "function") applySnowSettings();
   if (season) {
     if (!isFestivePalette(state.palette)) prevFestivePalette = state.palette;
     state.palette = season;

@@ -605,6 +605,9 @@ body.set-open.halloween { animation-play-state: paused; }
 /* PR1-5/PR1-6: the main falling leaves hold still too - the mini preview
    in Settings shows them live until the window closes */
 body.set-open .falling-leaf { animation-play-state: paused; }
+/* v7: the snow layer is a CSS animation like the leaves, so it holds still
+   while the settings window is open (no extra render loop to gate) */
+body.set-open .snowflake { animation-play-state: paused; }
 body.halloween {
   background-image:
     radial-gradient(circle at 80% 10%, #f4e7c8 24px, rgba(210, 180, 255, 0.3) 32px, transparent 60px),

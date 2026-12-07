@@ -34,6 +34,10 @@ function initMain() {
 // Initialize leaf system (leaves.js has loaded by now)
 initLeaves();
 
+// Initialize snow system (snow.js has loaded by now). No render loop: the
+// flakes are CSS animations, and applySnowSettings() is a no-op off-season.
+applySnowSettings();
+
 // Run after all scripts are loaded
 if (document.readyState === "loading") {
   document.addEventListener("DOMContentLoaded", initMain);
