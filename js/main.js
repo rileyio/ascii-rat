@@ -54,6 +54,9 @@ if (document.readyState === "loading") {
 let pcol = new Int32Array(0), prow = new Int32Array(0), pz = new Float32Array(0);
 let pnx = new Float32Array(0), pny = new Float32Array(0), pnz = new Float32Array(0);
 
+// shared idle-motion state (pose helpers live in settings.js, loaded first)
+const idleClock = createPoseClock(motion);
+
 function frame(now) {
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
@@ -87,25 +90,16 @@ function frame(now) {
 
   // party mode: keep the beat (a gentle bob while spinning)
   const bob = party ? 0.07 * Math.sin(now * 0.006) : 0;
-  // ambient motion modes stack on top of drag/momentum state
-  const t = now / 1000;
-  let ph = pitch + bob, dynZoom = zoom, xOff = 0, yOff = 0;
-  const walkT = motion === "WALK" ? t * 9 : 0;
-  if (motion === "SCUTTLE") {
-    yOff = 0.22 * Math.abs(Math.sin(t * 7));   // hop, hop
-    ph += 0.05 * Math.sin(t * 14);             // body lean
-  } else if (motion === "WALK") {
-    yOff = 0.05 * Math.abs(Math.sin(t * 18));  // body bob at step rate
-    ph += 0.03 * Math.sin(t * 18);             // slight stride lean
-  } else if (motion === "TUMBLE") {
-    ph += 0.55 * Math.sin(now * 0.0012);       // slow full-body tumble
-  } else if (motion === "ORBIT") {
-    dynZoom = zoom * 0.72;                     // back off so the drift fits
-    xOff = 1.4 * Math.cos(t * 0.6);            // lazy lissajous wander
-    yOff = 0.9 * Math.sin(t * 1.1);
-  } else if (motion === "BREATH") {
-    dynZoom = zoom * (1 + 0.09 * Math.sin(t * 1.4)); // slow loom in and out
-  }
+  // ambient motion modes stack on top of drag/momentum state; the idle pose
+  // rides the accumulated clock and eases across a mode change
+  const pose = stepPose(idleClock, motion, dt);
+  const animT = pose.t;
+  const blending = pose.blend < 1;
+  const waveNew = pose.mode === "WAVE", pumpNew = pose.mode === "WALK";
+  const waveOld = blending && pose.fromMode === "WAVE";
+  const pumpOld = blending && pose.fromMode === "WALK";
+  const hasIdlePoint = waveNew || pumpNew || waveOld || pumpOld;
+  let ph = pitch + bob + pose.ph, dynZoom = zoom * pose.zoom, xOff = pose.xOff, yOff = pose.yOff;
   // POP entrance: springy scale-up overshoot
   if (ent < 1 && state.entrance === "POP") {
     const c1 = 1.70158, c3 = c1 + 1, u = ent - 1;
@@ -155,12 +149,11 @@ function frame(now) {
       // pitch around X
       let y2 = p.y * cp - z1 * sp;
       const z2 = p.y * sp + z1 * cp;
-      // WAVE mode: jelly undulation along the body
-      if (motion === "WAVE") y2 += 0.14 * Math.sin(x1 * 2.5 + now * 0.004 + z1 * 2);
-      // WALK mode: diagonal-gait leg pumps
-      if (motion === "WALK" && p.tag) {
-        const off = p.tag === "FL" || p.tag === "BR" ? 0 : Math.PI;
-        y2 += 0.13 * Math.max(0, Math.sin(walkT + off));
+      // WAVE undulation + WALK leg pumps, eased across a mode change
+      if (hasIdlePoint) {
+        const oldDy = blending ? idlePointY(pose.fromMode, x1, z1, pose.fromT, p.tag) : 0;
+        const newDy = idlePointY(pose.mode, x1, z1, animT, p.tag);
+        y2 += blending ? oldDy + (newDy - oldDy) * pose.blend : newDy;
       }
       // entrance animation point effects
       if (ent < 1) {

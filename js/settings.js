@@ -1,5 +1,85 @@
 "use strict";
 
+// ---------- idle-motion clock + shared pose (stage and settings preview) ----
+// One evaluator for both renderers so the preview cannot drift from the stage.
+// Each mode's phase accumulates clamped dt, so a stalled/dropped frame advances
+// the animation by one bounded step instead of teleporting to the wall clock.
+const POSE_FADE = 0.25;        // seconds to ease between motion modes
+
+function idlePose(mode, t) {
+  let ph = 0, xOff = 0, yOff = 0, zoom = 1;
+  if (mode === "SCUTTLE") {
+    yOff = 0.22 * Math.abs(Math.sin(t * 7));   // hop, hop
+    ph = 0.05 * Math.sin(t * 14);              // body lean
+  } else if (mode === "WALK") {
+    yOff = 0.05 * Math.abs(Math.sin(t * 18));  // body bob at step rate
+    ph = 0.03 * Math.sin(t * 18);              // slight stride lean
+  } else if (mode === "TUMBLE") {
+    ph = 0.55 * Math.sin(t * 1.2);             // slow full-body tumble
+  } else if (mode === "ORBIT") {
+    zoom = 0.72;                               // back off so the drift fits
+    xOff = 1.4 * Math.cos(t * 0.6);            // lazy lissajous wander
+    yOff = 0.9 * Math.sin(t * 1.1);
+  } else if (mode === "BREATH") {
+    zoom = 1 + 0.09 * Math.sin(t * 1.4);       // slow loom in and out
+  }
+  return { ph, xOff, yOff, zoom };
+}
+
+// smooth leg pump: max(0, sin) leaves a clamp kink at each step end
+function walkPump(x) {
+  return 0.5 + 0.5 * Math.sin(x);
+}
+
+// per-point idle displacement: WAVE undulation + WALK leg pumps
+function idlePointY(mode, x1, z1, t, tag) {
+  let dy = 0;
+  if (mode === "WAVE") dy += 0.14 * Math.sin(x1 * 2.5 + t * 4 + z1 * 2);
+  if (mode === "WALK" && tag) {
+    const off = tag === "FL" || tag === "BR" ? 0 : Math.PI;
+    dy += 0.13 * walkPump(t * 9 + off);
+  }
+  return dy;
+}
+
+function createPoseClock(mode) {
+  const m = mode || "SPIN";
+  return { mode: m, from: null, fromMode: m, fade: 1, phase: { [m]: 0 } };
+}
+
+// Advance the clock and ease toward the incoming mode. Each mode keeps its own
+// phase, so returning to one resumes its cycle; a switch starts at blend 0
+// holding the outgoing mode's pose at the switch frame, then settles over
+// POSE_FADE. Per-frame dt comes from the caller's clamped delta.
+function stepPose(clock, mode, dt) {
+  const m = mode || "SPIN";
+  clock.phase[m] = (clock.phase[m] || 0) + dt;
+  if (m !== clock.mode) {
+    const oldPhase = clock.phase[clock.mode] || 0;
+    clock.from = idlePose(clock.mode, oldPhase);
+    clock.fromMode = clock.mode;
+    clock.fromT = oldPhase;
+    clock.mode = m;
+    clock.fade = 0;
+  } else if (clock.fade < 1) {
+    clock.fade = Math.min(1, clock.fade + dt / POSE_FADE);
+  }
+  const next = idlePose(m, clock.phase[m]);
+  const u = clock.fade, e = u * u * (3 - 2 * u);
+  const from = clock.from || next;
+  return {
+    t: clock.phase[m],
+    fromT: clock.fromT || 0,
+    mode: m,
+    fromMode: clock.fromMode,
+    blend: u,
+    ph: from.ph + (next.ph - from.ph) * e,
+    xOff: from.xOff + (next.xOff - from.xOff) * e,
+    yOff: from.yOff + (next.yOff - from.yOff) * e,
+    zoom: from.zoom + (next.zoom - from.zoom) * e,
+  };
+}
+
 // ---------- settings: categories, sliders, toggles ----------
 const setOverlay = document.getElementById("setOverlay");
 const setTabsEl = document.getElementById("setTabs");
@@ -190,6 +270,18 @@ function updatePreviewSpin(dt) {
 let previewEntT = -1;   // entrance preview start time; -1 = idle
 let previewEntNext = 0; // when to auto-replay the entrance next
 let previewNow = 0;     // shared clock for the motion previews
+// idle-motion pose, stepped by previewLoop with the same clock/pose helpers as
+// the stage (main.js); lazily created once those helpers are loaded
+let previewPoseClock = null;
+let previewPoseNow = null;
+function previewPose(motion) {
+  const mode = motion || "SPIN";
+  if (!previewPoseClock) previewPoseClock = createPoseClock(mode);
+  if (!previewPoseNow || previewPoseNow.mode !== mode) {
+    previewPoseNow = stepPose(previewPoseClock, mode, 0);
+  }
+  return previewPoseNow;
+}
 function replayPreviewEntrance() {
   previewEntT = performance.now();
   previewEntNext = 0;
@@ -211,10 +303,16 @@ function previewLoop(now) {
   previewNow = now;
   const setShown = setOverlay.classList.contains("show");
   const createShown = document.getElementById("createOverlay")?.classList.contains("show");
+  // advance the shared idle pose once per tick; the canvas redraws below just
+  // read it, so the two preview canvases cannot double-step the clock
+  const previewMotion = setShown && curTab === "ANIMATION" ? state.motion : "SPIN";
+  if (!previewPoseClock) previewPoseClock = createPoseClock(previewMotion);
+  previewPoseNow = stepPose(previewPoseClock, previewMotion, dt);
   // only redraw when something actually animates; static draws are
   // triggered by the tab/slider/palette handlers
   const entAnimating = setShown ? previewEntValue(now) < 1 : false;
-  const motionAnimating = setShown && curTab === "ANIMATION" && state.motion !== "SPIN";
+  const motionAnimating = setShown && curTab === "ANIMATION" &&
+    (state.motion !== "SPIN" || previewPoseNow.blend < 1);
   // PR1-6: background effects animate continuously on the STYLE tab
   const effBg = state.halloween ? "HALLOWEEN" : state.bg;
   const bgAnimating = setShown && curTab === "STYLE" &&
@@ -401,13 +499,11 @@ function drawPreviewTo(cv) {
   // per-tab preview behaviour: each tab previews only the aspects it controls
   const motion = setOverlay.classList.contains("show") && curTab === "ANIMATION" ? state.motion : null;
   const ent = previewEntValue(previewNow);
-  const t = previewNow / 1000;
-  let ph = 0.14, xOff = 0, yOff = 0;
-  if (motion === "SCUTTLE") { yOff = 0.22 * Math.abs(Math.sin(t * 7)); ph += 0.05 * Math.sin(t * 14); }
-  else if (motion === "WALK") { yOff = 0.05 * Math.abs(Math.sin(t * 18)); ph += 0.03 * Math.sin(t * 18); }
-  else if (motion === "TUMBLE") ph += 0.55 * Math.sin(previewNow * 0.0012);
-  else if (motion === "ORBIT") { xOff = 1.4 * Math.cos(t * 0.6); yOff = 0.9 * Math.sin(t * 1.1); }
-  else if (motion === "BREATH") scale *= 1 + 0.09 * Math.sin(t * 1.4);
+  // shared idle pose: same offsets/frequencies as the stage, and a direct
+  // redraw only syncs a pending mode change (dt 0), it does not advance time
+  const pose = previewPose(motion);
+  let ph = 0.14 + pose.ph, xOff = pose.xOff, yOff = pose.yOff;
+  scale *= pose.zoom;
   if (ent < 1 && state.entrance === "POP") {
     const c1 = 1.70158, c3 = c1 + 1, u = ent - 1;
     scale *= 1 + c3 * u * u * u + c1 * u * u;
@@ -429,6 +525,9 @@ function drawPreviewTo(cv) {
   // POLYGON mode draws the wireframe mesh instead of the shaded point cloud
   const polygon = state.renderMode === "POLYGON";
   const cloud = polygon ? mpts : pts;
+  const blending = pose.blend < 1;
+  const hasIdlePoint = pose.mode === "WAVE" || pose.mode === "WALK" ||
+    (blending && (pose.fromMode === "WAVE" || pose.fromMode === "WALK"));
   if (polygon && pvcol.length < cloud.length) {
     pvcol = new Int32Array(cloud.length); pvrow = new Int32Array(cloud.length);
     pvz = new Float32Array(cloud.length);
@@ -442,10 +541,10 @@ function drawPreviewTo(cv) {
     const z1 = -p.x * sy2 + p.z * cy2;
     let y2 = p.y * cp2 - z1 * sp2;
     const z2 = p.y * sp2 + z1 * cp2;
-    if (motion === "WAVE") y2 += 0.14 * Math.sin(x1 * 2.5 + previewNow * 0.004 + z1 * 2);
-    if (motion === "WALK" && p.tag) {
-      const off = p.tag === "FL" || p.tag === "BR" ? 0 : Math.PI;
-      y2 += 0.13 * Math.max(0, Math.sin(t * 9 + off));
+    if (hasIdlePoint) {
+      const oldDy = blending ? idlePointY(pose.fromMode, x1, z1, pose.fromT, p.tag) : 0;
+      const newDy = idlePointY(pose.mode, x1, z1, pose.t, p.tag);
+      y2 += blending ? oldDy + (newDy - oldDy) * pose.blend : newDy;
     }
     if (ent < 1 && state.entrance === "RAIN") {
       const ep = Math.min(1, Math.max(0, (ent - p.b * 0.4) / 0.6));
