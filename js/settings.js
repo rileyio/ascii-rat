@@ -44,21 +44,21 @@ function idlePointY(mode, x1, z1, t, tag) {
 
 function createPoseClock(mode) {
   const m = mode || "SPIN";
-  return { mode: m, from: null, fromMode: m, fade: 1, phase: { [m]: 0 } };
+  return { mode: m, from: null, fromMode: m, fade: 1, last: null, phase: { [m]: 0 } };
 }
 
 // Advance the clock and ease toward the incoming mode. Each mode keeps its own
 // phase, so returning to one resumes its cycle; a switch starts at blend 0
-// holding the outgoing mode's pose at the switch frame, then settles over
-// POSE_FADE. Per-frame dt comes from the caller's clamped delta.
+// holding the pose actually on screen (the last blended result), then settles
+// over POSE_FADE - so interrupting an in-flight crossfade does not teleport.
+// Per-frame dt comes from the caller's clamped delta.
 function stepPose(clock, mode, dt) {
   const m = mode || "SPIN";
   clock.phase[m] = (clock.phase[m] || 0) + dt;
   if (m !== clock.mode) {
-    const oldPhase = clock.phase[clock.mode] || 0;
-    clock.from = idlePose(clock.mode, oldPhase);
+    clock.from = clock.last || idlePose(clock.mode, clock.phase[clock.mode] || 0);
     clock.fromMode = clock.mode;
-    clock.fromT = oldPhase;
+    clock.fromT = clock.phase[clock.mode] || 0;
     clock.mode = m;
     clock.fade = 0;
   } else if (clock.fade < 1) {
@@ -67,7 +67,7 @@ function stepPose(clock, mode, dt) {
   const next = idlePose(m, clock.phase[m]);
   const u = clock.fade, e = u * u * (3 - 2 * u);
   const from = clock.from || next;
-  return {
+  const pose = {
     t: clock.phase[m],
     fromT: clock.fromT || 0,
     mode: m,
@@ -78,6 +78,8 @@ function stepPose(clock, mode, dt) {
     yOff: from.yOff + (next.yOff - from.yOff) * e,
     zoom: from.zoom + (next.zoom - from.zoom) * e,
   };
+  clock.last = pose;
+  return pose;
 }
 
 // ---------- settings: categories, sliders, toggles ----------
