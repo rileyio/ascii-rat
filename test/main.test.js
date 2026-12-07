@@ -238,6 +238,10 @@ test.describe('Christmas (v7)', () => {
     await expect.poll(() => page.evaluate(() => state.renderMode)).toBe('POLYGON');
     await page.keyboard.press('s');
     await expect(page.locator('#setOverlay')).not.toHaveClass(/show/);
+    // The first frame after closing still holds the frozen POINTS render, so
+    // wait two rAF ticks: #screen must be a real POLYGON repaint before the
+    // hat-span polls, or they resolve on the stale POINTS frame.
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
 
     await expect
       .poll(() => page.evaluate(() => document.querySelectorAll('#screen .hatfur').length))
@@ -275,6 +279,13 @@ test.describe('Christmas (v7)', () => {
     });
     expect(style.pointerEvents).toBe('none');
     expect(style.zIndex).toBe('-1');
+    // A 0x0 backing store would pass the attribute checks but draw nothing.
+    const size = await page.evaluate(() => {
+      const c = document.getElementById('windLayer');
+      return { w: c.width, h: c.height };
+    });
+    expect(size.w).toBeGreaterThan(0);
+    expect(size.h).toBeGreaterThan(0);
   });
 
   test('v3 share code round-trips the Christmas setup', async ({ page }) => {
