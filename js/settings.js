@@ -41,12 +41,16 @@ function idlePose(mode, t) {
   return { ph, xOff, yOff, zoom };
 }
 
-// One stride's leg offsets, computed per leg. Returns shaft arrays (dx/dy),
-// full foot arrays (fx/fy) and the head counter-bob. Feet carry the full
+// Scratch buffers for walkPose: two sets so a crossfade can hold the incoming
+// and outgoing strides at once. Each is consumed synchronously within the
+// frame that produced it - no per-frame allocation.
+const WALK_BUF_A = { dx: new Float32Array(4), dy: new Float32Array(4), fx: new Float32Array(4), fy: new Float32Array(4), head: 0 };
+const WALK_BUF_B = { dx: new Float32Array(4), dy: new Float32Array(4), fx: new Float32Array(4), fy: new Float32Array(4), head: 0 };
+
+// One stride's leg offsets, computed per leg into `out`. Feet carry the full
 // stride, the leg shaft a fraction so the leg leans rather than floats.
-function walkPose(t) {
-  const dx = new Float32Array(4), dy = new Float32Array(4);
-  const fx = new Float32Array(4), fy = new Float32Array(4);
+function walkPose(t, out) {
+  const dx = out.dx, dy = out.dy, fx = out.fx, fy = out.fy;
   for (let i = 0; i < 4; i++) {
     let u = (t * WALK_RATE + WALK_LEG_PHASE[i]) / (Math.PI * 2);
     u -= Math.floor(u);
@@ -65,7 +69,8 @@ function walkPose(t) {
     fx[i] = ox; fy[i] = oy;
     dx[i] = ox * WALK_FOLLOW; dy[i] = oy * WALK_FOLLOW;
   }
-  return { dx, dy, fx, fy, head: -WALK_BOB * Math.sin(t * WALK_BOB_RATE) };
+  out.head = -WALK_BOB * Math.sin(t * WALK_BOB_RATE);
+  return out;
 }
 
 function waveDy(t, x1, z1) {
@@ -86,8 +91,8 @@ function idleFramePose(pose) {
     blend: pose.blend,
     t: pose.t, oldT: pose.fromT,
     waveNew, waveOld,
-    walkNew: walkNew ? walkPose(pose.t) : null,
-    walkOld: walkOld ? walkPose(pose.fromT) : null,
+    walkNew: walkNew ? walkPose(pose.t, WALK_BUF_A) : null,
+    walkOld: walkOld ? walkPose(pose.fromT, WALK_BUF_B) : null,
   };
 }
 

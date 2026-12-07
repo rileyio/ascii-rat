@@ -30,8 +30,9 @@ const hatId = (part) => part === "FUR" ? 1 : part === "CAP" ? 2 : 0;
 
 // WALK gait contract: legs are indexed FL, FR, BL, BR. Diagonal pairs step
 // together, so FL+BR share phase 0 and FR+BL are antiphase. buildRat stamps the
-// index/phase on every leg point; the pose evaluator in settings.js reads the
-// same table, so the gait has one source of truth.
+// leg index (and foot flag) on every leg point; the pose evaluator in
+// settings.js maps that index through this same table, so the gait has one
+// source of truth.
 const WALK_LEG_PHASE = [0, Math.PI, Math.PI, 0];
 
 const rand = (a, b) => a + Math.random() * (b - a);
@@ -51,7 +52,6 @@ function ellipsoid(cx, cy, cz, rx, ry, rz, n, opts = {}) {
       f: opts.force,
       tag: opts.tag,
       leg: opts.leg,
-      phase: opts.phase,
       foot: opts.foot,
       part: opts.part,
     });
@@ -77,7 +77,6 @@ function meshEllipsoid(cx, cy, cz, rx, ry, rz, nu, nv, opts = {}) {
         f: opts.force,
         tag: opts.tag,
         leg: opts.leg,
-        phase: opts.phase,
         foot: opts.foot,
         part: opts.part,
       });
@@ -499,13 +498,12 @@ function buildRat(p) {
     for (const side of [-1, 1]) {
       const tag = fb + (side < 0 ? "L" : "R");
       const leg = (fb === "F" ? 0 : 2) + (side > 0 ? 1 : 0);
-      const phase = WALK_LEG_PHASE[leg];
-      ellipsoid(lx, legCy, side * 0.48 * chunk, 0.15, legRy, 0.15, n(170), { tag, leg, phase });
-      meshEllipsoid(lx, legCy, side * 0.48 * chunk, 0.15, legRy, 0.15, 7, 8, { tag, leg, phase });
+      ellipsoid(lx, legCy, side * 0.48 * chunk, 0.15, legRy, 0.15, n(170), { tag, leg });
+      meshEllipsoid(lx, legCy, side * 0.48 * chunk, 0.15, legRy, 0.15, 7, 8, { tag, leg });
       ellipsoid(lx + 0.12, legCy - legRy + 0.09, side * 0.48 * chunk,
-        0.16, 0.09, 0.13, n(60), { tag, leg, phase, foot: 1 }); // foot
+        0.16, 0.09, 0.13, n(60), { tag, leg, foot: 1 }); // foot
       meshEllipsoid(lx + 0.12, legCy - legRy + 0.09, side * 0.48 * chunk,
-        0.16, 0.09, 0.13, 6, 4, { tag, leg, phase, foot: 1 }); // foot
+        0.16, 0.09, 0.13, 6, 4, { tag, leg, foot: 1 }); // foot
     }
   }
 
