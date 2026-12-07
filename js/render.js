@@ -19,7 +19,7 @@ let hatMask = new Uint8Array(COLS * ROWS);   // 1 = santa hat fur, 2 = hat cap
 // must stay identical. The refresh also bounds retention, so the silhouette
 // cannot accumulate into a permanent union-of-time. Glyph, carve bit and hat
 // tone are carried together or the spans would desync.
-const HYST = 0.12;        // ~1.3 cells of depth at the default stage size
+const HYST = 0.12;        // ~0.9 rows of depth at the default stage size
 const HYST_TICKS = 6;     // reference refresh cadence, in nominal 60 Hz ticks
 let hystChars = new Array(COLS * ROWS).fill(" ");
 let hystDepth = new Float32Array(COLS * ROWS).fill(-1e9);
