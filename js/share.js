@@ -1,17 +1,21 @@
 "use strict";
 
-// ---------- Share Format v2: full setup (rat + animations + style + preferences) ----------
+// ---------- Share Format v3: full setup (rat + animations + style + preferences) ----------
 // v1 (13 chars, legacy): rat(10) + motion(1) + palette(1) + checksum(1)
 // v2 (31 chars): rat(10) + motion(1) + palette(1) + spin(1) + glide(1) +
 //   entrance(1) + ramp(1) + bg(1) + density(1) + zoomSpeed(1) + cursor(1) +
 //   leafAnim(1) + leafSpecies(1) + leafSize(1) + leafSpeed(1) + leafCount(1) +
 //   leafSeason(1) + volume(2) + booleans(2) + checksum(1)
+// v3 (35 chars): v2 content + flags2(2) + snowAmount(1) + snowSpeed(1) + checksum(1)
 //
 // Booleans packed into 2 base-62 chars (8-bit bitmask):
 //   bit 0: halloween   bit 4: soundEnabled
 //   bit 1: leafEnabled bit 5: fx (phosphor)
 //   bit 2: momentum    bit 6: fps
 //   bit 3: smoothZoom  bit 7: party
+//
+// flags2 (v3) is a second bitmask, so the v2 byte's full 8 bits stay untouched:
+//   bit 0: christmas   bit 1: snowEnabled   bit 2: reserved (no wind toggle)
 
 const SHARE_KEY = "asciiRat.v6";
 const OLD_SHARE_KEYS = ["asciiRat.v4", "asciiRat.v5"];
@@ -21,7 +25,7 @@ const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789
 
 // Option name lists — must match settings.js / leaves.js / state.js
 const MOTION_NAMES = ["SPIN", "WAVE", "WALK", "SCUTTLE", "TUMBLE", "ORBIT", "BREATH"];
-const PALETTE_NAMES = ["PHOSPHOR", "AMBER", "ICE", "VAPOR", "BLOOD", "MONO", "HALLOWEEN"];
+const PALETTE_NAMES = ["PHOSPHOR", "AMBER", "ICE", "VAPOR", "BLOOD", "MONO", "HALLOWEEN", "CHRISTMAS"];
 const ENTRANCE_NAMES = ["MATERIALIZE", "RAIN", "POP", "NONE"];
 const RAMP_NAMES = ["MINIMAL", "CLASSIC", "GLYPH", "BLOCKS"];
 const BG_NAMES = ["CLASSIC", "PIXEL GRID", "STARFIELD", "PIXEL RAIN", "FALL LEAVES"];
@@ -185,12 +189,20 @@ function encodeShareCode() {
   if (state.party) bits |= 128;
   const boolChars = encode2Char(bits);
 
-  // Assemble content (30 chars) + checksum
+  // v3: christmas/snow flags + snow amount/speed (wind has no toggle: bit 2 spare)
+  let bits2 = 0;
+  if (state.christmas) bits2 |= 1;
+  if (state.snowEnabled !== false) bits2 |= 2;
+  const flags2Chars = encode2Char(bits2);
+  const snowAmountChar = encodeStep(state.snowAmount, 5, 1, 46);  // 5–50
+  const snowSpeedChar = encodeStep(state.snowSpeed, 4, 1, 17);    // 4–20
+
+  // Assemble content (34 chars) + checksum
   const content = ratCode + motionChar + paletteChar +
     spinChar + glideChar + entranceChar + rampChar + bgChar + densityChar +
     zoomChar + cursorChar + leafAnimChar + leafSpeciesChar +
     leafSizeChar + leafSpeedChar + leafCountChar + leafSeasonChar +
-    volChars + boolChars;
+    volChars + boolChars + flags2Chars + snowAmountChar + snowSpeedChar;
 
   const checksumChar = ALPHABET[calculateChecksum(content) % ALPHABET.length];
   return content + checksumChar;
@@ -206,6 +218,7 @@ function decodeShareCode(code) {
   }
 
   const isV2 = code.length > 13;
+  const isV3 = code.length >= 35;
   const ratCode = code.slice(0, 10);
   const motionChar = code[10];
   const paletteChar = code[11];
@@ -226,7 +239,7 @@ function decodeShareCode(code) {
   const motion = decodeOption(motionChar, MOTION_NAMES);
   const palette = decodeOption(paletteChar, PALETTE_NAMES);
 
-  const result = { rat, motion, palette, version: isV2 ? 2 : 1 };
+  const result = { rat, motion, palette, version: isV3 ? 3 : isV2 ? 2 : 1 };
 
   // v2: decode the additional settings
   if (isV2 && code.length >= 31) {
@@ -264,6 +277,15 @@ function decodeShareCode(code) {
     result.fx = !!(bits & 32);
     result.fps = !!(bits & 64);
     result.party = !!(bits & 128);
+  }
+
+  // v3: christmas/snow flags + snow amount/speed
+  if (isV3) {
+    const flags2 = decode2Char(code.slice(30, 32));
+    result.christmas = !!(flags2 & 1);
+    result.snowEnabled = !!(flags2 & 2);
+    result.snowAmount = decodeStep(code[32], 5, 1);
+    result.snowSpeed = decodeStep(code[33], 4, 1);
   }
 
   return result;
@@ -320,6 +342,14 @@ function applyShareCode(code) {
     state.party = decoded.party;
   }
 
+  // --- v3 fields (only apply if present in the code) ---
+  if (decoded.version >= 3) {
+    state.christmas = decoded.christmas;
+    state.snowEnabled = decoded.snowEnabled;
+    state.snowAmount = decoded.snowAmount;
+    state.snowSpeed = decoded.snowSpeed;
+  }
+
   // ---------- side effects: push state into the live renderers ----------
 
   // Rebuild the 3D rat (picks up body params + density + halloween pumpkin head)
@@ -331,15 +361,11 @@ function applyShareCode(code) {
   // Character ramp (read by shadeChar in rat.js)
   ramp = RAMPS[state.ramp] || RAMPS.GLYPH;
 
-  // Halloween mode (toggles body class + may override palette)
-  applyHalloween();
-
-  // Palette: if Halloween is active, force HALLOWEEN palette; otherwise use
-  // the shared palette. Use decoded.palette (not state.palette) because
-  // applyHalloween() above may have overwritten state.palette.
-  const targetPal = (state.halloween && isOctober) ? "HALLOWEEN" : decoded.palette;
-  state.palette = PALETTE_NAMES.includes(targetPal) ? targetPal : "PHOSPHOR";
-  applyPalette(PALETTES.find((p) => p.name === state.palette) || PALETTES[0]);
+  // Seasonal mode owns the body class and the palette resolution: a code that
+  // carries HALLOWEEN or CHRISTMAS out of season falls back to the previous
+  // palette instead of stranding the visitor on a seasonal skin.
+  state.palette = PALETTE_NAMES.includes(decoded.palette) ? decoded.palette : "PHOSPHOR";
+  applyFestive();
 
   // Background
   applyBg();

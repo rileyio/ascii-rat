@@ -30,12 +30,17 @@ const DEFAULTS = {
   resolution: 1,
   renderMode: "POINTS",
   halloween: false,
+  christmas: true,
+  seasonPreview: null,
   leafEnabled: true,
   leafAnimation: "GENTLE",
   leafSeasonOverride: null,
   leafSize: 16,
   leafSpeed: 8,
   leafCount: 15,
+  snowEnabled: true,
+  snowAmount: 40,
+  snowSpeed: 10,
 };
 let state = JSON.parse(JSON.stringify(DEFAULTS));
 (function loadState() {
@@ -77,6 +82,20 @@ const RAT_WORDS = {
   whiskerLen: ["tidy", "short", "neat", "standard", "long", "luxurious", "catfish"],
 };
 const isOctober = new Date().getMonth() === 9;
+const isDecember = new Date().getMonth() === 11;
+
+// Which seasonal theme is live, decided in one place: an explicit SEASON
+// PREVIEW wins over the calendar, and the calendar only offers a season in its
+// own month. Every consumer (palette, body class, pumpkin head, maze sprite,
+// snow) asks this instead of re-deriving the gate.
+function festiveSeason() {
+  if (state.seasonPreview === "HALLOWEEN" || state.seasonPreview === "CHRISTMAS") {
+    return state.seasonPreview;
+  }
+  if (state.halloween && isOctober) return "HALLOWEEN";
+  if (state.christmas && isDecember) return "CHRISTMAS";
+  return null;
+}
 // F07: shared mobile detection (touch device or narrow viewport)
 function isMobileDevice() {
   return "ontouchstart" in window || window.innerWidth < 768;

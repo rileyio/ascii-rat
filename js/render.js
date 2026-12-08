@@ -7,6 +7,32 @@ const pre = document.getElementById("screen");
 let grid = new Float32Array(COLS * ROWS);   // depth buffer
 let chars = new Array(COLS * ROWS).fill(" ");
 let carveMask = new Uint8Array(COLS * ROWS); // 1 = jack-o'-lantern carved-face cell
+let hatMask = new Uint8Array(COLS * ROWS);   // 1 = santa hat fur, 2 = hat cap
+
+// Frame hysteresis (T13): the per-cell glyph + depth the stage settles on. A
+// cell keeps the reference glyph until a challenger beats the reference depth
+// by HYST (is clearly in front), so two co-located points with very different
+// shading (a thin ear's two sides, a whisker over the body) cannot make the
+// cell sparkle as the rat spins. The reference is captured every HYST_TICKS
+// nominal 60 Hz ticks rather than every frame: a per-frame memory would make
+// the retained glyph depend on how many frames were drawn, and 30 vs 60 fps
+// must stay identical. The refresh also bounds retention, so the silhouette
+// cannot accumulate into a permanent union-of-time. Glyph, carve bit and hat
+// tone are carried together or the spans would desync.
+const HYST = 0.12;        // ~0.9 rows of depth at the default stage size
+const HYST_TICKS = 6;     // reference refresh cadence, in nominal 60 Hz ticks
+let hystChars = new Array(COLS * ROWS).fill(" ");
+let hystDepth = new Float32Array(COLS * ROWS).fill(-1e9);
+let hystCarve = new Uint8Array(COLS * ROWS);
+let hystHat = new Uint8Array(COLS * ROWS);
+let hystWin = -1;
+function resetHysteresis() {
+  hystChars.fill(" ");
+  hystDepth.fill(-1e9);
+  hystCarve.fill(0);
+  hystHat.fill(0);
+  hystWin = -1;
+}
 
 const LIGHT = (() => {
   const l = [-0.45, 0.75, 0.6];
@@ -96,6 +122,13 @@ function setResolution(s) {
   grid = new Float32Array(COLS * ROWS);
   chars = new Array(COLS * ROWS).fill(" ");
   carveMask = new Uint8Array(COLS * ROWS);
+  hatMask = new Uint8Array(COLS * ROWS);
+  // new grid size: no cell of the old frame may bleed into the new one
+  hystChars = new Array(COLS * ROWS).fill(" ");
+  hystDepth = new Float32Array(COLS * ROWS).fill(-1e9);
+  hystCarve = new Uint8Array(COLS * ROWS);
+  hystHat = new Uint8Array(COLS * ROWS);
+  hystWin = -1;
   fit();
 }
 setResolution(state.resolution || 1);

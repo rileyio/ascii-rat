@@ -2,6 +2,19 @@
 
 Full release history of ASCII Rat. The in-app Rat-Slop Log (press `L`) shows the same notes, color-coded by severity.
 
+## v7.0.0 — FROSTY SQUEAK
+
+- CHRISTMAS MODE: a second seasonal skin for December - CHRISTMAS MODE switch in a new SEASONAL settings section (on by default for December visitors), the V3 Frozen Pine palette (candy-red rat, cream trim, blue-green sky, ice glow), explicit festive precedence when both seasonal flags are on, and a SEASONAL preview row so either seasonal skin can be viewed in any month
+- SANTA HAT: three-tone hat - snow-white brim and pompom, deep-red cone - seated on the real head (ears, snout and whiskers stay) on the 3D stage, both previews and the maze game (new 16x16 sprite plus canvas fallback); it also draws in POLYGON mode as mesh plus fur/cap spans
+- SNOWFALL: a dedicated layer of drifting glyph flakes behind the stage in Christmas mode, with enable/amount (5-50)/speed controls that persist; inert (aria-hidden, pointer-events none) and removed under prefers-reduced-motion. Winter rests the leaf layer, so December belongs to the snow
+- WIND RIPPLE: a canvas glyph field of near-invisible ticks behind the stage riding two travelling waves, brightening in ice blue within 80px of the pointer; drawn from the main frame loop at 30 Hz off a baked glyph atlas - no extra rAF, no interaction stolen
+- SHARE FORMAT v3: share links (?r=) carry the Christmas setup too - christmas flag, snow on/off, amount and speed - 35 characters; v1 (13) and v2 (31) codes still decode and the checksum still guards the payload
+- ANIMATION CLOCK: one accumulated clock drives every idle mode, with a 250 ms crossfade on mode changes - no pops or teleports on dropped frames, identical motion at 30 and 60 fps
+- WALK GAIT rebuilt: planted diagonal gait - feet slide backward while planted, arc forward and up on the swing, diagonal pairs in antiphase, body bob at 2x step rate with a head counter-bob
+- LESS SHIMMER: deterministic depth ties plus bounded frame hysteresis in the z-buffer, and the hard far-side dim band replaced by a smooth depth falloff
+- Test suite grew 9 -> 17 with clock-pinned December coverage: palette selection, toggle persistence, hat-in-POLYGON regression, snow/wind layers, v3 share round-trip, off-season isolation
+- Fixes: hat seated on the skull instead of hovering, off-season framing byte-identical to v6.1.0, crossfade interrupts, no ghost remnant when spin-flinging the rat
+
 ## v6.1.0 — SPOOKY SQUEAK
 
 - HALLOWEEN PUMPKIN HEAD: when Halloween mode is on, the rat's head becomes a jack-o'-lantern - ridged pumpkin, stem, and a carved face glowing in negative color (dark glyphs on bright cells) with triangle eyes and a wide smile-arc grin lined with jagged teeth - everywhere the rat appears: the 3D stage, settings and builder previews, and the maze game

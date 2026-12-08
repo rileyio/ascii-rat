@@ -1,5 +1,169 @@
 "use strict";
 
+// ---------- idle-motion clock + shared pose (stage and settings preview) ----
+// One evaluator for both renderers so the preview cannot drift from the stage.
+// Each mode's phase accumulates clamped dt, so a stalled/dropped frame advances
+// the animation by one bounded step instead of teleporting to the wall clock.
+const POSE_FADE = 0.25;        // seconds to ease between motion modes
+
+// WALK gait: one stride cycle per 2*PI/9 s, diagonal pairs in antiphase.
+// Each foot is planted for WALK_STANCE of the cycle and slides backward under
+// the body; the swing then carries it forward and up on a smoothstep arc.
+// Offsets are world units along the body's +X. The leg pose is evaluated once
+// per leg per frame, never per point.
+const WALK_RATE = 9;           // rad/s: 18 is the rate of diagonal footfalls
+const WALK_STRIDE = 0.34;      // full planted stride (foot travels +/- half)
+const WALK_LIFT = 0.20;        // foot rise at mid-swing
+const WALK_STANCE = 0.62;      // share of the cycle the foot stays planted
+const WALK_FOLLOW = 0.45;      // leg shaft follows this much of the foot
+const WALK_BOB = 0.035;        // body bob amplitude
+const WALK_BOB_RATE = 36;      // body bob at 2x the 18 rad/s step rate
+
+function idlePose(mode, t) {
+  let ph = 0, xOff = 0, yOff = 0, zoom = 1;
+  if (mode === "SCUTTLE") {
+    yOff = 0.22 * Math.abs(Math.sin(t * 7));   // hop, hop
+    ph = 0.05 * Math.sin(t * 14);              // body lean
+  } else if (mode === "WALK") {
+    // body bob at 2x the step rate; walkPose counter-bobs the head by the same
+    // amount so the skull stays level over the chest
+    yOff = WALK_BOB * Math.sin(t * WALK_BOB_RATE);
+    ph = 0.03 * Math.sin(t * 18);              // slight stride lean
+  } else if (mode === "TUMBLE") {
+    ph = 0.55 * Math.sin(t * 1.2);             // slow full-body tumble
+  } else if (mode === "ORBIT") {
+    zoom = 0.72;                               // back off so the drift fits
+    xOff = 1.4 * Math.cos(t * 0.6);            // lazy lissajous wander
+    yOff = 0.9 * Math.sin(t * 1.1);
+  } else if (mode === "BREATH") {
+    zoom = 1 + 0.09 * Math.sin(t * 1.4);       // slow loom in and out
+  }
+  return { ph, xOff, yOff, zoom };
+}
+
+// Scratch buffers for walkPose: two sets so a crossfade can hold the incoming
+// and outgoing strides at once. Each is consumed synchronously within the
+// frame that produced it - no per-frame allocation.
+const WALK_BUF_A = { dx: new Float32Array(4), dy: new Float32Array(4), fx: new Float32Array(4), fy: new Float32Array(4), head: 0 };
+const WALK_BUF_B = { dx: new Float32Array(4), dy: new Float32Array(4), fx: new Float32Array(4), fy: new Float32Array(4), head: 0 };
+
+// One stride's leg offsets, computed per leg into `out`. Feet carry the full
+// stride, the leg shaft a fraction so the leg leans rather than floats.
+function walkPose(t, out) {
+  const dx = out.dx, dy = out.dy, fx = out.fx, fy = out.fy;
+  for (let i = 0; i < 4; i++) {
+    let u = (t * WALK_RATE + WALK_LEG_PHASE[i]) / (Math.PI * 2);
+    u -= Math.floor(u);
+    let ox, oy;
+    if (u < WALK_STANCE) {
+      // planted: slide from front (+) to back (-) under the body
+      ox = WALK_STRIDE * (0.5 - u / WALK_STANCE);
+      oy = 0;
+    } else {
+      // swing: smoothstep forward, arc up and land softly
+      const q = (u - WALK_STANCE) / (1 - WALK_STANCE);
+      const e = q * q * (3 - 2 * q);
+      ox = WALK_STRIDE * (e - 0.5);
+      oy = WALK_LIFT * Math.sin(Math.PI * e);
+    }
+    fx[i] = ox; fy[i] = oy;
+    dx[i] = ox * WALK_FOLLOW; dy[i] = oy * WALK_FOLLOW;
+  }
+  out.head = -WALK_BOB * Math.sin(t * WALK_BOB_RATE);
+  return out;
+}
+
+function waveDy(t, x1, z1) {
+  return 0.14 * Math.sin(x1 * 2.5 + t * 4 + z1 * 2);
+}
+
+// Per-frame idle state for the point loops. WALK's four legs are evaluated
+// once here; WAVE stays per-point because its phase depends on the point's
+// rotated position. `walkOld`/`waveOld` exist only while a crossfade runs.
+function idleFramePose(pose) {
+  const blending = pose.blend < 1;
+  const walkNew = pose.mode === "WALK";
+  const walkOld = blending && pose.fromMode === "WALK";
+  const waveNew = pose.mode === "WAVE";
+  const waveOld = blending && pose.fromMode === "WAVE";
+  if (!walkNew && !walkOld && !waveNew && !waveOld) return null;
+  return {
+    blend: pose.blend,
+    t: pose.t, oldT: pose.fromT,
+    waveNew, waveOld,
+    walkNew: walkNew ? walkPose(pose.t, WALK_BUF_A) : null,
+    walkOld: walkOld ? walkPose(pose.fromT, WALK_BUF_B) : null,
+  };
+}
+
+// WALK displacement along the body's +X, applied before the yaw rotation.
+// O(1) per point: tag -> leg index -> precomputed offset.
+function idlePointX(f, p) {
+  if (p.leg === undefined) return 0;
+  const nx = f.walkNew ? (p.foot ? f.walkNew.fx[p.leg] : f.walkNew.dx[p.leg]) : 0;
+  if (f.blend >= 1) return nx;
+  const ox = f.walkOld ? (p.foot ? f.walkOld.fx[p.leg] : f.walkOld.dx[p.leg]) : 0;
+  return ox + (nx - ox) * f.blend;
+}
+
+// WAVE undulation + WALK leg/foot/head offsets, eased across a mode change.
+function idlePointDy(f, p, x1, z1) {
+  let n = 0;
+  if (f.waveNew) n = waveDy(f.t, x1, z1);
+  else if (f.walkNew) {
+    if (p.leg !== undefined) n = p.foot ? f.walkNew.fy[p.leg] : f.walkNew.dy[p.leg];
+    else if (p.head) n = f.walkNew.head;
+  }
+  if (f.blend >= 1) return n;
+  let o = 0;
+  if (f.waveOld) o = waveDy(f.oldT, x1, z1);
+  else if (f.walkOld) {
+    if (p.leg !== undefined) o = p.foot ? f.walkOld.fy[p.leg] : f.walkOld.dy[p.leg];
+    else if (p.head) o = f.walkOld.head;
+  }
+  return o + (n - o) * f.blend;
+}
+
+function createPoseClock(mode) {
+  const m = mode || "SPIN";
+  return { mode: m, from: null, fromMode: m, fade: 1, last: null, phase: { [m]: 0 } };
+}
+
+// Advance the clock and ease toward the incoming mode. Each mode keeps its own
+// phase, so returning to one resumes its cycle; a switch starts at blend 0
+// holding the pose actually on screen (the last blended result), then settles
+// over POSE_FADE - so interrupting an in-flight crossfade does not teleport.
+// Per-frame dt comes from the caller's clamped delta.
+function stepPose(clock, mode, dt) {
+  const m = mode || "SPIN";
+  clock.phase[m] = (clock.phase[m] || 0) + dt;
+  if (m !== clock.mode) {
+    clock.from = clock.last || idlePose(clock.mode, clock.phase[clock.mode] || 0);
+    clock.fromMode = clock.mode;
+    clock.fromT = clock.phase[clock.mode] || 0;
+    clock.mode = m;
+    clock.fade = 0;
+  } else if (clock.fade < 1) {
+    clock.fade = Math.min(1, clock.fade + dt / POSE_FADE);
+  }
+  const next = idlePose(m, clock.phase[m]);
+  const u = clock.fade, e = u * u * (3 - 2 * u);
+  const from = clock.from || next;
+  const pose = {
+    t: clock.phase[m],
+    fromT: clock.fromT || 0,
+    mode: m,
+    fromMode: clock.fromMode,
+    blend: u,
+    ph: from.ph + (next.ph - from.ph) * e,
+    xOff: from.xOff + (next.xOff - from.xOff) * e,
+    yOff: from.yOff + (next.yOff - from.yOff) * e,
+    zoom: from.zoom + (next.zoom - from.zoom) * e,
+  };
+  clock.last = pose;
+  return pose;
+}
+
 // ---------- settings: categories, sliders, toggles ----------
 const setOverlay = document.getElementById("setOverlay");
 const setTabsEl = document.getElementById("setTabs");
@@ -138,6 +302,14 @@ const BG_CLASSES = {
 };
 
 const SEASONS = ["NONE", "SPRING", "SUMMER", "FALL", "WINTER"];
+// Season preview: AUTO follows the calendar, the other two force a skin in
+// any month so the other seasonal mode stays viewable year round.
+const SEASON_PREVIEWS = ["AUTO", "HALLOWEEN", "CHRISTMAS"];
+const SEASON_PREVIEW_DESC = {
+  AUTO: "the calendar decides - Halloween in October, Christmas in December",
+  HALLOWEEN: "force the Halloween skin in any month: pumpkin head, orange sky",
+  CHRISTMAS: "force the Christmas skin in any month: pine palette, red glyphs",
+};
 const SEASON_DESC = {
   NONE: "Use automatic season detection",
   SPRING: "Spring - Woodland + Evergreen packs",
@@ -182,6 +354,18 @@ function updatePreviewSpin(dt) {
 let previewEntT = -1;   // entrance preview start time; -1 = idle
 let previewEntNext = 0; // when to auto-replay the entrance next
 let previewNow = 0;     // shared clock for the motion previews
+// idle-motion pose, stepped by previewLoop with the same clock/pose helpers as
+// the stage (main.js); lazily created once those helpers are loaded
+let previewPoseClock = null;
+let previewPoseNow = null;
+function previewPose(motion) {
+  const mode = motion || "SPIN";
+  if (!previewPoseClock) previewPoseClock = createPoseClock(mode);
+  if (!previewPoseNow || previewPoseNow.mode !== mode) {
+    previewPoseNow = stepPose(previewPoseClock, mode, 0);
+  }
+  return previewPoseNow;
+}
 function replayPreviewEntrance() {
   previewEntT = performance.now();
   previewEntNext = 0;
@@ -203,10 +387,16 @@ function previewLoop(now) {
   previewNow = now;
   const setShown = setOverlay.classList.contains("show");
   const createShown = document.getElementById("createOverlay")?.classList.contains("show");
+  // advance the shared idle pose once per tick; the canvas redraws below just
+  // read it, so the two preview canvases cannot double-step the clock
+  const previewMotion = setShown && curTab === "ANIMATION" ? state.motion : "SPIN";
+  if (!previewPoseClock) previewPoseClock = createPoseClock(previewMotion);
+  previewPoseNow = stepPose(previewPoseClock, previewMotion, dt);
   // only redraw when something actually animates; static draws are
   // triggered by the tab/slider/palette handlers
   const entAnimating = setShown ? previewEntValue(now) < 1 : false;
-  const motionAnimating = setShown && curTab === "ANIMATION" && state.motion !== "SPIN";
+  const motionAnimating = setShown && curTab === "ANIMATION" &&
+    (state.motion !== "SPIN" || previewPoseNow.blend < 1);
   // PR1-6: background effects animate continuously on the STYLE tab
   const effBg = state.halloween ? "HALLOWEEN" : state.bg;
   const bgAnimating = setShown && curTab === "STYLE" &&
@@ -323,6 +513,7 @@ let previewLeavesCache = null;
 // The main screen's leaves are paused while Settings is open (PR1-5).
 function drawPreviewLeaves(ctx, W, H) {
   if (!state.leafEnabled) return;
+  if (typeof leavesAllowed === "function" && !leavesAllowed()) return; // winter rests
   if (typeof getActiveLeaves !== "function") return; // leaves.js not loaded yet
   // cache the species list; applyLeafSettings invalidates it on leaf changes
   const leaves = previewLeavesCache || (previewLeavesCache = getActiveLeaves());
@@ -386,18 +577,17 @@ function drawPreviewTo(cv) {
   const depth = new Float32Array(gcols * grows).fill(-1e9);
   const shade = new Float32Array(gcols * grows);
   const carve = new Uint8Array(gcols * grows); // 1 = carved-face cell (drawn negative)
+  const hat = new Uint8Array(gcols * grows);   // 1 = hat fur, 2 = hat cap
   const theta = previewRot;
   let scale = previewZoom; // let: motion/entrance previews rescale this below
   // per-tab preview behaviour: each tab previews only the aspects it controls
   const motion = setOverlay.classList.contains("show") && curTab === "ANIMATION" ? state.motion : null;
   const ent = previewEntValue(previewNow);
-  const t = previewNow / 1000;
-  let ph = 0.14, xOff = 0, yOff = 0;
-  if (motion === "SCUTTLE") { yOff = 0.22 * Math.abs(Math.sin(t * 7)); ph += 0.05 * Math.sin(t * 14); }
-  else if (motion === "WALK") { yOff = 0.05 * Math.abs(Math.sin(t * 18)); ph += 0.03 * Math.sin(t * 18); }
-  else if (motion === "TUMBLE") ph += 0.55 * Math.sin(previewNow * 0.0012);
-  else if (motion === "ORBIT") { xOff = 1.4 * Math.cos(t * 0.6); yOff = 0.9 * Math.sin(t * 1.1); }
-  else if (motion === "BREATH") scale *= 1 + 0.09 * Math.sin(t * 1.4);
+  // shared idle pose: same offsets/frequencies as the stage, and a direct
+  // redraw only syncs a pending mode change (dt 0), it does not advance time
+  const pose = previewPose(motion);
+  let ph = 0.14 + pose.ph, xOff = pose.xOff, yOff = pose.yOff;
+  scale *= pose.zoom;
   if (ent < 1 && state.entrance === "POP") {
     const c1 = 1.70158, c3 = c1 + 1, u = ent - 1;
     scale *= 1 + c3 * u * u * u + c1 * u * u;
@@ -406,10 +596,20 @@ function drawPreviewTo(cv) {
   const cp2 = Math.cos(ph), sp2 = Math.sin(ph);
   // project onto the character grid exactly like the main screen:
   // columns get scale*CHAR_ASPECT, rows get scale
-  scale = (gcols * 0.9 * scale) / (9 * CHAR_ASPECT);
+  // Only a build with the santa hat re-frames in both axes; every other build
+  // keeps the original width-only fit so off-season previews are unchanged.
+  let sceneCy = 0;
+  if (sceneHasHat) {
+    const sceneH = Math.max(3.2, sceneYMax - sceneYMin);
+    sceneCy = (sceneYMax + sceneYMin) / 2;
+    scale *= Math.min((grows * 0.9) / sceneH, gcols * 0.9 / (9 * CHAR_ASPECT));
+  } else {
+    scale = (gcols * 0.9 * scale) / (9 * CHAR_ASPECT);
+  }
   // POLYGON mode draws the wireframe mesh instead of the shaded point cloud
   const polygon = state.renderMode === "POLYGON";
   const cloud = polygon ? mpts : pts;
+  const idle = idleFramePose(pose);
   if (polygon && pvcol.length < cloud.length) {
     pvcol = new Int32Array(cloud.length); pvrow = new Int32Array(cloud.length);
     pvz = new Float32Array(cloud.length);
@@ -419,14 +619,13 @@ function drawPreviewTo(cv) {
     const p = cloud[i];
     if (polygon) pvcol[i] = -1; // stale projections must not draw
     if (ent < 1 && state.entrance === "MATERIALIZE" && p.b > ent) continue;
-    const x1 = p.x * cy2 + p.z * sy2;
-    const z1 = -p.x * sy2 + p.z * cy2;
+    const x0 = idle && p.leg !== undefined ? p.x + idlePointX(idle, p) : p.x;
+    const x1 = x0 * cy2 + p.z * sy2;
+    const z1 = -x0 * sy2 + p.z * cy2;
     let y2 = p.y * cp2 - z1 * sp2;
     const z2 = p.y * sp2 + z1 * cp2;
-    if (motion === "WAVE") y2 += 0.14 * Math.sin(x1 * 2.5 + previewNow * 0.004 + z1 * 2);
-    if (motion === "WALK" && p.tag) {
-      const off = p.tag === "FL" || p.tag === "BR" ? 0 : Math.PI;
-      y2 += 0.13 * Math.max(0, Math.sin(t * 9 + off));
+    if (idle && (idle.waveNew || idle.waveOld || p.leg !== undefined || p.head)) {
+      y2 += idlePointDy(idle, p, x1, z1);
     }
     if (ent < 1 && state.entrance === "RAIN") {
       const ep = Math.min(1, Math.max(0, (ent - p.b * 0.4) / 0.6));
@@ -434,7 +633,7 @@ function drawPreviewTo(cv) {
     }
     const c2 = Math.round(gcols / 2 + (x1 + xOff) * scale * CHAR_ASPECT);
     if (c2 < 0 || c2 >= gcols) continue;
-    const r2 = Math.round(grows / 2 - (y2 + yOff) * scale);
+    const r2 = Math.round(grows / 2 - (y2 - sceneCy + yOff) * scale);
     if (r2 < 0 || r2 >= grows) continue;
     if (polygon) {
       // stash the projection + rotated normal; edges are drawn below
@@ -456,9 +655,12 @@ function drawPreviewTo(cv) {
       const ny2 = p.ny * cp2 - nz1 * sp2;
       const nz2 = p.ny * sp2 + nz1 * cp2;
       s = 0.5 + 0.5 * (nx1 * LIGHT[0] + ny2 * LIGHT[1] + nz2 * LIGHT[2]);
+      // cap cells keep the same brightness floor as the stage
+      if (p.part === "CAP") s = 0.62 + 0.38 * s;
     }
     shade[idx] = Math.max(0.05, Math.min(1, s));
     carve[idx] = p.carve ? 1 : 0;
+    hat[idx] = hatId(p.part);
   }
   // POLYGON: draw the mesh edges into the cell grid, z-buffered per cell
   if (polygon) {
@@ -469,6 +671,8 @@ function drawPreviewTo(cv) {
       const z0 = pvz[ia], z1 = pvz[ib];
       const fa = cloud[ia].f, fb = cloud[ib].f;
       const ca = cloud[ia].carve, cb = cloud[ib].carve;
+      const pa = cloud[ia].part, pb = cloud[ib].part;
+      const hatCell = pa === pb ? hatId(pa) : 0;
       const dx = Math.abs(x1 - x0), dy = Math.abs(y1 - y0);
       const sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1;
       const steps = Math.max(dx, dy) || 1;
@@ -486,9 +690,11 @@ function drawPreviewTo(cv) {
                       ((pvny[ia] + pvny[ib]) * 0.5) * LIGHT[1] +
                       ((pvnz[ia] + pvnz[ib]) * 0.5) * LIGHT[2];
             s = 0.5 + 0.5 * d;
+            if (pa === "CAP" && pb === "CAP") s = 0.62 + 0.38 * s;
           }
           shade[idx] = Math.max(0.05, Math.min(1, s));
           carve[idx] = ca && cb ? 1 : 0;
+          hat[idx] = hatCell;
         }
         if (k === steps) break;
         const e2 = 2 * err;
@@ -513,6 +719,10 @@ function drawPreviewTo(cv) {
         ctx.fillStyle = pal.bright;
         ctx.fillRect(c2 * cellW, r2 * cellH, cellW, cellH);
         ctx.fillStyle = pal.deep;
+      } else if (hat[idx]) {
+        // match the stage's .hatfur / .hatcap palette tokens, with the same
+        // fallbacks every non-holiday palette relies on
+        ctx.fillStyle = hat[idx] === 2 ? (pal.hatCap || pal.fg) : (pal.hatFur || pal.bright);
       } else {
         const ci = Math.min(3, Math.max(0, Math.round(shade[idx] * 3)));
         ctx.fillStyle = palCols[ci];
@@ -530,6 +740,9 @@ const PALETTES = [
   { name: "BLOOD", fg: "#ff8f8f", bright: "#ffd0d0", mid: "#d87070", dim: "#a86060", border: "#963a3a", panel: "#150404", deep: "#110303", bg0: "#1e0808", bg1: "#0a0303", glow: "rgba(255, 120, 120, 0.4)" },
   { name: "MONO", fg: "#e8e8e8", bright: "#ffffff", mid: "#b3b3b3", dim: "#808080", border: "#7c7c7c", panel: "#0e0e0e", deep: "#0b0b0b", bg0: "#151515", bg1: "#060606", glow: "rgba(230, 230, 230, 0.35)" },
   { name: "HALLOWEEN", fg: "#ff9a3c", bright: "#ffd9a0", mid: "#d97b2a", dim: "#b07030", border: "#6d3fa0", panel: "#140a04", deep: "#0e0803", bg0: "#1a0e05", bg1: "#0a0503", glow: "rgba(255, 150, 50, 0.45)" },
+  // v7: Frozen Pine. hatCap / hatFur are hat-only tokens - a palette without
+  // them falls back to fg for the cap and bright for the fur.
+  { name: "CHRISTMAS", fg: "#e8483f", bright: "#ffe9c9", mid: "#cf5b52", dim: "#b06f67", border: "#2f6b6b", panel: "#071210", deep: "#030a0a", bg0: "#0a1a1c", bg1: "#030a0c", glow: "rgba(150, 220, 255, 0.34)", hatCap: "#c81027", hatFur: "#eef6ff" },
 ];
 
 function swatchBg(p) {
@@ -537,7 +750,7 @@ function swatchBg(p) {
     p.mid + " 50% 75%, " + p.dim + " 75% 100%)";
 }
 let curPalObj = null;
-let halloweenPrev = null;
+let prevFestivePalette = null;
 function applyPalette(p) {
   curPalObj = p;
   const r = document.documentElement.style;
@@ -551,18 +764,32 @@ function applyPalette(p) {
   r.setProperty("--bg0", p.bg0);
   r.setProperty("--bg1", p.bg1);
   r.setProperty("--glow", p.glow);
+  // hat-only tokens, with a fallback so no other palette has to declare them
+  r.setProperty("--fg-hat-fur", p.hatFur || p.bright);
+  r.setProperty("--fg-hat-cap", p.hatCap || p.fg);
   // keep the log's dot-matrix readout in step with the new palette
   drawVerSegs(0, verAnim);
   drawChevrons();
+  // the wind glyph tint is resolved from the palette here, once per change
+  if (typeof windPaletteChanged === "function") windPaletteChanged();
 }
-function applyHalloween() {
-  const on = state.halloween && isOctober;
-  document.body.classList.toggle("halloween", on);
-  if (on) {
-    if (state.palette !== "HALLOWEEN") halloweenPrev = state.palette;
-    state.palette = "HALLOWEEN";
-  } else if (state.palette === "HALLOWEEN") {
-    state.palette = halloweenPrev || "PHOSPHOR";
+// Applying a season: festiveSeason() itself lives in state.js, next to the
+// date gates, so the rat, the maze and the snow all resolve it the same way.
+const isFestivePalette = (name) => name === "HALLOWEEN" || name === "CHRISTMAS";
+function applyFestive() {
+  const season = festiveSeason();
+  document.body.classList.toggle("halloween", season === "HALLOWEEN");
+  document.body.classList.toggle("christmas", season === "CHRISTMAS");
+  // Snow answers the same resolver: any season change mounts or clears the
+  // layer here, so the December toggle and the season preview both work live.
+  if (typeof applySnowSettings === "function") applySnowSettings();
+  // Wind rides the same resolver: it mounts and clears beside the snow.
+  if (typeof applyWindSettings === "function") applyWindSettings();
+  if (season) {
+    if (!isFestivePalette(state.palette)) prevFestivePalette = state.palette;
+    state.palette = season;
+  } else if (isFestivePalette(state.palette)) {
+    state.palette = prevFestivePalette || "PHOSPHOR";
   }
   applyPalette(PALETTES.find((p) => p.name === state.palette) || PALETTES[0]);
 }
@@ -607,7 +834,10 @@ function renderMotions(container, descEl) {
 }
 function renderPalettes(container, nameEl) {
   container.innerHTML = "";
-  PALETTES.filter((p) => p.name !== "HALLOWEEN" || isOctober).forEach((p) => {
+  PALETTES.filter((p) =>
+    (p.name !== "HALLOWEEN" || isOctober || state.seasonPreview === "HALLOWEEN") &&
+    (p.name !== "CHRISTMAS" || isDecember || state.seasonPreview === "CHRISTMAS")
+  ).forEach((p) => {
     const b = el("button", "swatch" + (state.palette === p.name ? " active" : ""));
     b.type = "button";
     b.title = p.name;
@@ -890,6 +1120,12 @@ function renderSettings() {
     panel.append(sectionHead("FALLING LEAVES"));
     panel.append(toggleRow("ENABLE FALLING LEAVES", () => state.leafEnabled,
       (v) => { state.leafEnabled = v; applyLeafSettings(); saveState(); }));
+    // Winter rests the leaf layer, so say why nothing falls instead of leaving
+    // a toggle that looks broken
+    if (typeof leavesAllowed === "function" && !leavesAllowed()) {
+      panel.append(el("div", "palname",
+        "WINTER SKY: SNOW INSTEAD - SET A SEASON OVERRIDE TO BRING LEAVES BACK"));
+    }
     panel.append(sectionHead("LEAF TYPE"));
     panel.append(leafSpeciesRow());
     panel.append(sectionHead("LEAF ANIMATION"));
@@ -909,10 +1145,39 @@ function renderSettings() {
     renderOptions(ls, SEASONS, () => state.leafSeasonOverride || "NONE",
       (n) => { state.leafSeasonOverride = n === "NONE" ? null : n; applyLeafSettings(); saveState(); }, lsd, SEASON_DESC);
 
+    // Snow is its own layer, but its switches belong with the other weather.
+    panel.append(sectionHead("SNOWFLAKES"));
+    panel.append(toggleRow("ENABLE SNOWFALL", () => state.snowEnabled,
+      (v) => { state.snowEnabled = v; applySnowSettings(); saveState(); }));
+    // Snow only falls in Christmas mode; say so instead of leaving three
+    // controls that appear to do nothing out of season.
+    if (typeof snowAllowed === "function" && !snowAllowed()) {
+      panel.append(el("div", "palname", isDecember
+        ? "CHRISTMAS MODE: SNOW FALLS - TURN CHRISTMAS MODE ON BELOW"
+        : "CHRISTMAS MODE: SNOW FALLS - PREVIEW CHRISTMAS OR WAIT FOR DECEMBER"));
+    }
+    panel.append(sliderRow("SNOW AMOUNT", 5, 50, 1, () => state.snowAmount,
+      (v) => { state.snowAmount = v; applySnowSettings(); saveState(); }, (v) => v));
+    panel.append(sliderRow("SNOWFALL SPEED", 4, 20, 1, () => state.snowSpeed,
+      (v) => { state.snowSpeed = v; applySnowSettings(); saveState(); }, (v) => v + "s"));
+
+    // SEASONAL is always present: the preview is how you look at a season out
+    // of its month, and the toggles are each month's own opt-out.
+    panel.append(sectionHead("SEASONAL"));
+    const sp = el("div", "optrow"), spd = el("div", "palname");
+    panel.append(sp, spd);
+    renderOptions(sp, SEASON_PREVIEWS, () => state.seasonPreview || "AUTO",
+      (n) => {
+        state.seasonPreview = n === "AUTO" ? null : n;
+        applyFestive(); buildRat(state.rat); drawRatPreview(); saveState(); renderSettings();
+      }, spd, SEASON_PREVIEW_DESC);
     if (isOctober) {
-      panel.append(sectionHead("SEASONAL"));
       panel.append(toggleRow("HALLOWEEN MODE", () => state.halloween,
-        (v) => { state.halloween = v; applyHalloween(); buildRat(state.rat); drawRatPreview(); saveState(); renderSettings(); }));
+        (v) => { state.halloween = v; applyFestive(); buildRat(state.rat); drawRatPreview(); saveState(); renderSettings(); }));
+    }
+    if (isDecember) {
+      panel.append(toggleRow("CHRISTMAS MODE", () => state.christmas,
+        (v) => { state.christmas = v; applyFestive(); buildRat(state.rat); drawRatPreview(); saveState(); renderSettings(); }));
     }
   } else if (curTab === "PREFERENCES") {
     // PR1-10: the zoom-speed demo runs only while PREFERENCES is the
@@ -938,7 +1203,7 @@ function renderSettings() {
     panel.append(el("div", "palname", "A 3D rat rendered as pure ASCII in your browser."));
     panel.append(sectionHead("DIAGNOSTICS"));
     const diag = el("div", "srow");
-    diag.append(el("span", "slabel", "Version: v" + (state.setupDone ? "6.1.0" : "5.x.x")));
+    diag.append(el("span", "slabel", "Version: v" + (state.setupDone ? "7.0.0" : "5.x.x")));
     diag.append(el("span", "sval", " | LocalStorage: " + (store.get(SAVE_KEY) ? "active" : "empty")));
     panel.append(diag);
   } else if (curTab === "PERFORMANCE") {
@@ -1188,7 +1453,7 @@ document.addEventListener("pointerdown", (e) => {
 // attention by fading the saturation of its siblings (see styles.css)
 
 // ---------- boot: apply the persisted look ----------
-applyHalloween();
+applyFestive();
 applyBg();
 applyCursorMode();
 applyFx();

@@ -1,8 +1,8 @@
 <div align="center">
 
-# 🐀 A S C I I   R A T 🎃
+# 🐀 A S C I I   R A T ❄️
 
-### `v6.1.0` — `SPOOKY SQUEAK!`
+### `v7.0.0` — `FROSTY SQUEAK!`
 
 **A 3D rat sculpted from pure ASCII, living in your browser.**
 No libraries. No build. No canvas. Just characters and attitude.

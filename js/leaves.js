@@ -38,13 +38,22 @@ const LEAF_ANIMATION_DESC = {
   DRIFT: "Slow drifting with gentle sway",
 };
 
-// Get current season based on date
+// Get current season based on date. December used to land in FALL, which is
+// why a winter sky rained autumn leaves; the months below are the real ones.
 function getCurrentSeason() {
   const month = new Date().getMonth();
-  if (month >= 3 && month <= 5) return "SPRING";
-  if (month >= 6 && month <= 8) return "SUMMER";
-  if (month >= 9 && month <= 11) return "FALL";
-  return "WINTER";
+  if (month >= 2 && month <= 4) return "SPRING";   // Mar-May
+  if (month >= 5 && month <= 7) return "SUMMER";   // Jun-Aug
+  if (month >= 8 && month <= 10) return "FALL";    // Sep-Nov
+  return "WINTER";                                 // Dec-Feb
+}
+
+// Winter owns the sky: snow replaces leaves from December to February, so the
+// leaf layer rests. An explicit SEASON OVERRIDE always wins - that is the
+// escape hatch for viewing another season's leaves (or WINTER's evergreens)
+// out of its own months.
+function leavesAllowed() {
+  return !!state.leafSeasonOverride || getCurrentSeason() !== "WINTER";
 }
 
 // Get leaf packs for current season
@@ -178,7 +187,7 @@ function createFallingLeaves() {
   const oldContainer = document.getElementById("leafContainer");
   if (oldContainer) oldContainer.remove();
 
-  if (!state.leafEnabled) return;
+  if (!state.leafEnabled || !leavesAllowed()) return;
 
   const animation = state.leafAnimation || "GENTLE";
 

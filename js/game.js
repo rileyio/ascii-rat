@@ -67,14 +67,18 @@ function drawSpriteTile(ctx, id, px, py, tileSize, fill) {
   return true;
 }
 
-// Halloween mode: pumpkin-headed rat (same gate as applyHalloween)
+// Seasonal skins: pumpkin in Halloween, santa hat in Christmas (same gate as
+// the rat's own head, so the maze follows the stage and the previews)
 function isHalloweenActive() {
-  return state.halloween && isOctober;
+  return festiveSeason() === "HALLOWEEN";
+}
+function isChristmasActive() {
+  return festiveSeason() === "CHRISTMAS";
 }
 
 // Warm the sprite image cache at load: data-URI SVGs decode in a few ms,
 // long before the maze opens, so the first render draws real sprites
-["maze-classic-gray", "maze-pumpkin-rat"].concat(Object.values(CHEESE_TYPES).map((t) => t.sprite)).forEach(spriteImg);
+["maze-classic-gray", "maze-pumpkin-rat", "maze-santa-rat"].concat(Object.values(CHEESE_TYPES).map((t) => t.sprite)).forEach(spriteImg);
 
 // Leaderboard data (stored in localStorage)
 const LEADERBOARD_KEY = "asciiRat.maze.leaderboard";
@@ -242,7 +246,9 @@ function createMazeCanvas(w, h) {
       // Draw rat (sprite; falls back to a circle while loading)
       if (mazeRat && mazeRat.x === x && mazeRat.y === y) {
         const halloween = isHalloweenActive();
-        const ratSprite = halloween ? "maze-pumpkin-rat" : "maze-classic-gray";
+        const christmas = isChristmasActive();
+        const ratSprite = halloween ? "maze-pumpkin-rat"
+          : christmas ? "maze-santa-rat" : "maze-classic-gray";
         if (!drawSpriteTile(ctx, ratSprite, x * tileSize, y * tileSize, tileSize, 0.9)) {
         if (halloween) {
           // Pumpkin fallback: orange squashed circle + stem + carved face
@@ -283,6 +289,35 @@ function createMazeCanvas(w, h) {
           ctx.lineTo(cx, cy + pr * 0.75);
           ctx.lineTo(cx - pr * 0.35, cy + pr * 0.55);
           ctx.closePath();
+          ctx.fill();
+        } else if (christmas) {
+          // Santa fallback: grey rat + red cap, white brim and pompom
+          const px = x * tileSize, py = y * tileSize;
+          // head/body
+          ctx.fillStyle = "#8FA0B5";
+          ctx.beginPath();
+          ctx.arc(px + tileSize / 2, py + tileSize * 0.6, tileSize * 0.3, 0, Math.PI * 2);
+          ctx.fill();
+          // eyes
+          ctx.fillStyle = "#16181D";
+          for (const ex of [0.4, 0.6]) {
+            ctx.beginPath();
+            ctx.arc(px + tileSize * ex, py + tileSize * 0.62, tileSize * 0.055, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          // cap cone
+          ctx.fillStyle = "#C81027";
+          ctx.beginPath();
+          ctx.moveTo(px + tileSize * 0.24, py + tileSize * 0.36);
+          ctx.lineTo(px + tileSize * 0.5, py + tileSize * 0.06);
+          ctx.lineTo(px + tileSize * 0.76, py + tileSize * 0.36);
+          ctx.closePath();
+          ctx.fill();
+          // fur brim, then the pompom over the tip
+          ctx.fillStyle = "#EEF6FF";
+          ctx.fillRect(px + tileSize * 0.19, py + tileSize * 0.32, tileSize * 0.62, tileSize * 0.12);
+          ctx.beginPath();
+          ctx.arc(px + tileSize * 0.5, py + tileSize * 0.1, tileSize * 0.09, 0, Math.PI * 2);
           ctx.fill();
         } else {
         ctx.fillStyle = "#FFC53D";

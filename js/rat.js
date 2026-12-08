@@ -18,6 +18,23 @@ const pts = []; // {x,y,z, nx,ny,nz, f?} f = forced shade
 const mpts = [];
 const medges = [];
 
+// Vertical extent of the last build, in world units. Only a build that emitted
+// the santa hat is framed by this instead of the fixed 3.2 span: the hat grows
+// the rat upward, and a fixed span clipped the pompom off the top of the stage.
+let sceneYMin = -1.6, sceneYMax = 1.6;
+// True only when the last build actually emitted the santa hat. The stage and
+// previews keep the old fixed 3.2 / y=0 framing for every other build.
+let sceneHasHat = false;
+// santa hat part -> per-cell hat id, shared by the stage, mesh and previews
+const hatId = (part) => part === "FUR" ? 1 : part === "CAP" ? 2 : 0;
+
+// WALK gait contract: legs are indexed FL, FR, BL, BR. Diagonal pairs step
+// together, so FL+BR share phase 0 and FR+BL are antiphase. buildRat stamps the
+// leg index (and foot flag) on every leg point; the pose evaluator in
+// settings.js maps that index through this same table, so the gait has one
+// source of truth.
+const WALK_LEG_PHASE = [0, Math.PI, Math.PI, 0];
+
 const rand = (a, b) => a + Math.random() * (b - a);
 
 function ellipsoid(cx, cy, cz, rx, ry, rz, n, opts = {}) {
@@ -34,6 +51,9 @@ function ellipsoid(cx, cy, cz, rx, ry, rz, n, opts = {}) {
       nx: nx / nl, ny: ny / nl, nz: nz / nl,
       f: opts.force,
       tag: opts.tag,
+      leg: opts.leg,
+      foot: opts.foot,
+      part: opts.part,
     });
   }
 }
@@ -56,6 +76,9 @@ function meshEllipsoid(cx, cy, cz, rx, ry, rz, nu, nv, opts = {}) {
         nx: nx / nl, ny: ny / nl, nz: nz / nl,
         f: opts.force,
         tag: opts.tag,
+        leg: opts.leg,
+        foot: opts.foot,
+        part: opts.part,
       });
     }
   }
@@ -87,6 +110,7 @@ function meshPumpkin(cx, cy, cz, rx, ry, rz, nu, nv, lobes, ridgeAmp, opts = {})
         nx: nx / nl, ny: ny / nl, nz: nz / nl,
         f: opts.force,
         tag: opts.tag,
+        part: opts.part,
       });
     }
   }
@@ -104,6 +128,7 @@ function buildRat(p) {
   pts.length = 0;
   mpts.length = 0;
   medges.length = 0;
+  sceneHasHat = false;
   // point count scales with the render resolution squared so a finer
   // character grid keeps the same coverage per cell
   const res = state.resolution || 1;
@@ -120,8 +145,12 @@ function buildRat(p) {
   ellipsoid(-1.0 * len, 0.05, 0, 1.15 * len, 0.8 * chunk, 0.72 * chunk, n(1100));
   meshEllipsoid(-1.0 * len, 0.05, 0, 1.15 * len, 0.8 * chunk, 0.72 * chunk, 18, 10);
 
+  // Head group for the WALK counter-bob. Everything from here through the
+  // santa hat is tagged below, once both head branches and the hat have run.
+  const headBasePts = pts.length, headBaseMpts = mpts.length;
+
   // Halloween mode: the head becomes a jack-o'-lantern pumpkin
-  const pumpkinHead = state.halloween && isOctober;
+  const pumpkinHead = festiveSeason() === "HALLOWEEN";
 
   if (pumpkinHead) {
     // ---------- pumpkin head: ridged squashed sphere + stem + carved face ----------
@@ -348,18 +377,133 @@ function buildRat(p) {
   }
   } // end non-pumpkin head
 
-  // Legs (tagged FL/FR/BL/BR so WALK can animate the gait)
+  // ---------- santa hat: additive on the real head, so snout and ears stay ----------
+  // Runs after the head block and reads the shared festive gate, so it is never
+  // emitted while Halloween is active. Fur and cap are tagged with `part` so the
+  // renderer can colour them separately. Everything goes into BOTH clouds: a
+  // part that feeds only pts vanishes in POLYGON mode (this bug shipped in v6.1.0).
+  if (festiveSeason() === "CHRISTMAS") {
+    sceneHasHat = true;
+    const brimR = 0.92 * hs;         // must exceed the 0.72 * hs skull
+    const bandHalf = 0.17 * hs;      // fur band: short cylinder shell, not a torus
+    // Seat the band on the skull: its lower edge (crownY - bandHalf) sits at
+    // 0.60 * hs above the head centre, right at the 0.60 * hs skull top, so the
+    // brim rests on / slightly overlaps the head instead of hovering. Ears may
+    // pierce the brim at large earSize; that is accepted as character, so hat
+    // placement does not track earSize.
+    const crownY = headY + 0.77 * hs;
+    const bandDeep = 0.09 * hs;      // radial thickness
+    const coneH = 1.15 * hs;
+    const tilt = 0.55;
+    // Tip leans back (+Z) and slightly sideways (-X): a pure droop is edge-on and
+    // collapses to a line from the back, a pure flop reads as a chef's hat.
+    const tipX = headX - 0.62 * tilt;
+    const tipY = crownY + coneH;
+    const tipZ = 0.55 * tilt;
+
+    // Fur band point cloud: scattered across the shell's height and depth, with
+    // the radius scalloped for fluff
+    for (let i = 0; i < n(520); i++) {
+      const a = Math.random() * 2 * Math.PI;
+      const fluff = 0.022 * hs * Math.cos(9 * a + Math.random() * 0.6);
+      const r = brimR + fluff + (Math.random() - 0.5) * bandDeep;
+      const nx = Math.cos(a), nz = Math.sin(a), ny = (Math.random() - 0.5) * 0.4;
+      const nl = Math.hypot(nx, ny, nz) || 1;
+      pts.push({
+        x: headX + nx * r, y: crownY + (Math.random() - 0.5) * 2 * bandHalf, z: nz * r,
+        nx: nx / nl, ny: ny / nl, nz: nz / nl, f: 1, part: "FUR",
+      });
+    }
+    // Fur band mesh: three scalloped rings so the band reads in POLYGON mode
+    {
+      const ring = 14;
+      for (let i = 0; i < 3; i++) {
+        const y = crownY + (i - 1) * bandHalf;
+        const ringBase = mpts.length;
+        for (let j = 0; j < ring; j++) {
+          const a = (j / ring) * Math.PI * 2;
+          const r = brimR + 0.022 * hs * Math.cos(9 * a);
+          const nx = Math.cos(a), nz = Math.sin(a);
+          mpts.push({ x: headX + nx * r, y, z: nz * r, nx, ny: 0, nz, f: 1, part: "FUR" });
+        }
+        for (let j = 0; j < ring; j++) {
+          medges.push(ringBase + j, ringBase + (j + 1) % ring);
+          if (i > 0) medges.push(ringBase - ring + j, ringBase + j);
+        }
+      }
+    }
+
+    // Cap cone: height rises linearly and the radius tapers linearly - easing
+    // both produces a needle, not a hat. The droop easing is on Z only.
+    const segs = 26;
+    for (let i = 0; i <= segs; i++) {
+      const t = i / segs;
+      const cx = headX + (tipX - headX) * t;
+      const cz = tipZ * t * t;
+      const cy = crownY + coneH * t;
+      const r = brimR * 0.9 * (1 - t) + 0.03 * hs;
+      const cnt = Math.max(8, Math.round(n(90) * (1 - t * 0.55)));
+      for (let k = 0; k < cnt; k++) {
+        const a = Math.random() * 2 * Math.PI;
+        const dx = Math.cos(a) * r, dz = Math.sin(a) * r;
+        const nl = Math.hypot(dx, 0.35, dz) || 1;
+        pts.push({
+          x: cx + dx, y: cy, z: cz + dz,
+          nx: dx / nl, ny: 0.35 / nl, nz: dz / nl, part: "CAP",
+        });
+      }
+    }
+    // Cap mesh: fewer structured rings + meridians for the wireframe
+    {
+      const msegs = 14, ring = 10;
+      for (let i = 0; i <= msegs; i++) {
+        const t = i / msegs;
+        const cx = headX + (tipX - headX) * t;
+        const cz = tipZ * t * t;
+        const cy = crownY + coneH * t;
+        const r = brimR * 0.9 * (1 - t) + 0.03 * hs;
+        const ringBase = mpts.length;
+        for (let j = 0; j < ring; j++) {
+          const a = (j / ring) * Math.PI * 2;
+          const dx = Math.cos(a) * r, dz = Math.sin(a) * r;
+          const nl = Math.hypot(dx, 0.35, dz) || 1;
+          mpts.push({
+            x: cx + dx, y: cy, z: cz + dz,
+            nx: dx / nl, ny: 0.35 / nl, nz: dz / nl, part: "CAP",
+          });
+        }
+        for (let j = 0; j < ring; j++) {
+          medges.push(ringBase + j, ringBase + (j + 1) % ring);
+          if (i > 0) medges.push(ringBase - ring + j, ringBase + j);
+        }
+      }
+    }
+
+    // Pompom: fur ball sitting on the tip
+    const pom = 0.19 * hs;
+    ellipsoid(tipX, tipY + pom * 0.6, tipZ, pom, pom, pom, n(240), { force: 1, part: "FUR" });
+    meshEllipsoid(tipX, tipY + pom * 0.6, tipZ, pom, pom, pom, 8, 5, { force: 1, part: "FUR" });
+  }
+
+  // Tag the head group (head/cheeks/pumpkin/ears/eyes/snout plus the santa
+  // hat) so WALK can counter-bob it. Flags are additive: no geometry changes.
+  for (let i = headBasePts; i < pts.length; i++) pts[i].head = 1;
+  for (let i = headBaseMpts; i < mpts.length; i++) mpts[i].head = 1;
+
+  // Legs (tagged FL/FR/BL/BR and indexed for the WALK gait; feet are flagged
+  // so they carry the full stride while the leg shaft follows part of it)
   const legRy = 0.55 * p.legLen;
   const legCy = -(0.4 * chunk + legRy);
   for (const [lx, fb] of [[0.75 * bodyRx, "F"], [-0.6 * bodyRx, "B"]]) {
     for (const side of [-1, 1]) {
       const tag = fb + (side < 0 ? "L" : "R");
-      ellipsoid(lx, legCy, side * 0.48 * chunk, 0.15, legRy, 0.15, n(170), { tag });
-      meshEllipsoid(lx, legCy, side * 0.48 * chunk, 0.15, legRy, 0.15, 7, 8, { tag });
+      const leg = (fb === "F" ? 0 : 2) + (side > 0 ? 1 : 0);
+      ellipsoid(lx, legCy, side * 0.48 * chunk, 0.15, legRy, 0.15, n(170), { tag, leg });
+      meshEllipsoid(lx, legCy, side * 0.48 * chunk, 0.15, legRy, 0.15, 7, 8, { tag, leg });
       ellipsoid(lx + 0.12, legCy - legRy + 0.09, side * 0.48 * chunk,
-        0.16, 0.09, 0.13, n(60), { tag }); // foot
+        0.16, 0.09, 0.13, n(60), { tag, leg, foot: 1 }); // foot
       meshEllipsoid(lx + 0.12, legCy - legRy + 0.09, side * 0.48 * chunk,
-        0.16, 0.09, 0.13, 6, 4, { tag }); // foot
+        0.16, 0.09, 0.13, 6, 4, { tag, leg, foot: 1 }); // foot
     }
   }
 
@@ -390,7 +534,8 @@ function buildRat(p) {
     }
   })();
 
-  // Whiskers (skipped for pumpkin head)
+  // Whiskers (skipped for pumpkin head); they ride the head counter-bob too
+  const whiskBasePts = pts.length, whiskBaseMpts = mpts.length;
   if (!pumpkinHead) {
     const whiskX = headX + 0.25 * hs + 0.8 * p.snoutLen * hs - 0.15;
     for (const side of [-1, 1]) {
@@ -409,6 +554,19 @@ function buildRat(p) {
         // mesh: the whisker is a polyline
         for (let k = 0; k < 14; k++) medges.push(wBase + k, wBase + k + 1);
       }
+    }
+  }
+  for (let i = whiskBasePts; i < pts.length; i++) pts[i].head = 1;
+  for (let i = whiskBaseMpts; i < mpts.length; i++) mpts[i].head = 1;
+
+  // vertical extent of the build, so the stage and the previews can frame a
+  // tall head and the santa hat instead of clipping the pompom
+  sceneYMin = Infinity; sceneYMax = -Infinity;
+  for (const cloud of [pts, mpts]) {
+    for (let i = 0; i < cloud.length; i++) {
+      const y = cloud[i].y;
+      if (y < sceneYMin) sceneYMin = y;
+      if (y > sceneYMax) sceneYMax = y;
     }
   }
 

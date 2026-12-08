@@ -175,6 +175,22 @@ const CHANGELOG = [
       { s: "minor", text: "Test suite rewritten: the never-passing readiness wait fixed, flakes defused, and regression coverage added for render modes, the carved pumpkin face and mobile taps" },
     ],
   },
+  {
+    tag: "v7.0.0",
+    name: "FROSTY SQUEAK",
+    entries: [
+      { s: "major", text: "CHRISTMAS MODE: a second seasonal skin for December - CHRISTMAS MODE switch in a new SEASONAL section (on by default in December), the V3 Frozen Pine palette, festive precedence when both flags are on, and a SEASONAL preview row to view either skin in any month" },
+      { s: "major", text: "SANTA HAT: three-tone hat (snow-white brim + pompom, deep-red cone) seated on the real head - ears, snout, whiskers stay - on the 3D stage, both previews and the maze (new 16x16 sprite + canvas fallback); draws in POLYGON mode too, as mesh plus fur/cap spans" },
+      { s: "major", text: "SNOWFALL: a dedicated drifting-glyph flake layer behind the stage in Christmas mode, with enable/amount/speed controls that persist; inert and removed under prefers-reduced-motion. Winter rests the leaf layer - December belongs to the snow" },
+      { s: "major", text: "WIND RIPPLE: a canvas field of near-invisible ticks behind the stage riding two travelling waves, brightening in ice blue near the pointer - drawn from the main frame loop at 30 Hz off a baked glyph atlas, no extra rAF" },
+      { s: "major", text: "SHARE FORMAT v3: ?r= links carry the Christmas setup too (christmas flag, snow on/off, amount, speed) - 35 characters; v1 and v2 codes still decode, checksum still guards the payload" },
+      { s: "medium", text: "ANIMATION CLOCK: one accumulated clock drives every idle mode with a 250 ms mode crossfade - no pops or teleports on dropped frames, identical motion at 30 and 60 fps" },
+      { s: "medium", text: "WALK GAIT rebuilt: planted diagonal gait - feet push back while planted, arc forward on the swing, diagonal pairs antiphase, body bob at 2x step rate with a head counter-bob" },
+      { s: "medium", text: "LESS SHIMMER: deterministic depth ties plus bounded frame hysteresis in the z-buffer, and a smooth depth falloff instead of the hard far-side dim band" },
+      { s: "minor", text: "Test suite 9 -> 17 with clock-pinned December coverage: palette, toggle persistence, hat-in-POLYGON regression, snow/wind layers, v3 share round-trip, off-season isolation" },
+      { s: "minor", text: "Fixes: hat seated on the skull, off-season framing byte-identical to v6.1.0, crossfade interrupts, no ghost remnant on fast spin-flings" },
+    ],
+  },
 ];
 
 const SEV = {

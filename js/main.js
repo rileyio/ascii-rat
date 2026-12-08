@@ -34,6 +34,14 @@ function initMain() {
 // Initialize leaf system (leaves.js has loaded by now)
 initLeaves();
 
+// Initialize snow system (snow.js has loaded by now). No render loop: the
+// flakes are CSS animations, and applySnowSettings() is a no-op off-season.
+applySnowSettings();
+
+// Initialize wind system (wind.js has loaded by now). The canvas is drawn from
+// frame() below on a 30 Hz accumulator; applyWindSettings() is a no-op off-season.
+applyWindSettings();
+
 // Run after all scripts are loaded
 if (document.readyState === "loading") {
   document.addEventListener("DOMContentLoaded", initMain);
@@ -45,6 +53,19 @@ if (document.readyState === "loading") {
 // polygon-mode scratch: projected cell + rotated normal per mesh point
 let pcol = new Int32Array(0), prow = new Int32Array(0), pz = new Float32Array(0);
 let pnx = new Float32Array(0), pny = new Float32Array(0), pnz = new Float32Array(0);
+
+// A geometry rebuild starts a genuinely new rat, so the previous build's cells
+// must not ghost into it. buildRat lives in rat.js; wrap it here (every caller
+// resolves the global name after load) to drop the frame hysteresis with it.
+const buildRatCore = buildRat;
+buildRat = function (p) {
+  buildRatCore(p);
+  resetHysteresis();
+};
+let frameHystMode = state.renderMode;
+
+// shared idle-motion state (pose helpers live in settings.js, loaded first)
+const idleClock = createPoseClock(motion);
 
 function frame(now) {
   const dt = Math.min(0.05, (now - last) / 1000);
@@ -71,7 +92,11 @@ function frame(now) {
         velV = releaseFromV * (1 - f);
       }
     } else {
-      velH = targetH; velV = 0;
+      // Spin down immediately (entering WALK should not coast on), but ease it
+      // back up when leaving WALK: snapping the cruise speed back on rotates
+      // the rat on the first frame and undercuts the pose crossfade.
+      velH = targetH > velH ? velH + (targetH - velH) * Math.min(1, dt / POSE_FADE) : targetH;
+      velV = 0;
     }
     theta += velH * dt;
     pitch = Math.max(-0.9, Math.min(0.9, pitch + velV * dt));
@@ -79,25 +104,11 @@ function frame(now) {
 
   // party mode: keep the beat (a gentle bob while spinning)
   const bob = party ? 0.07 * Math.sin(now * 0.006) : 0;
-  // ambient motion modes stack on top of drag/momentum state
-  const t = now / 1000;
-  let ph = pitch + bob, dynZoom = zoom, xOff = 0, yOff = 0;
-  const walkT = motion === "WALK" ? t * 9 : 0;
-  if (motion === "SCUTTLE") {
-    yOff = 0.22 * Math.abs(Math.sin(t * 7));   // hop, hop
-    ph += 0.05 * Math.sin(t * 14);             // body lean
-  } else if (motion === "WALK") {
-    yOff = 0.05 * Math.abs(Math.sin(t * 18));  // body bob at step rate
-    ph += 0.03 * Math.sin(t * 18);             // slight stride lean
-  } else if (motion === "TUMBLE") {
-    ph += 0.55 * Math.sin(now * 0.0012);       // slow full-body tumble
-  } else if (motion === "ORBIT") {
-    dynZoom = zoom * 0.72;                     // back off so the drift fits
-    xOff = 1.4 * Math.cos(t * 0.6);            // lazy lissajous wander
-    yOff = 0.9 * Math.sin(t * 1.1);
-  } else if (motion === "BREATH") {
-    dynZoom = zoom * (1 + 0.09 * Math.sin(t * 1.4)); // slow loom in and out
-  }
+  // ambient motion modes stack on top of drag/momentum state; the idle pose
+  // rides the accumulated clock and eases across a mode change
+  const pose = stepPose(idleClock, motion, dt);
+  const idle = idleFramePose(pose);
+  let ph = pitch + bob + pose.ph, dynZoom = zoom * pose.zoom, xOff = pose.xOff, yOff = pose.yOff;
   // POP entrance: springy scale-up overshoot
   if (ent < 1 && state.entrance === "POP") {
     const c1 = 1.70158, c3 = c1 + 1, u = ent - 1;
@@ -105,8 +116,14 @@ function frame(now) {
   }
   const cy = Math.cos(theta), sy = Math.sin(theta);
   const cp = Math.cos(ph), sp = Math.sin(ph);
-  // rows per world unit (vertical half-extent ~3.2 incl. legs/ears, width ~9 incl. tail)
-  const scale = dynZoom * Math.min((ROWS * 0.88) / 3.2, COLS * 0.96 / (9 * CHAR_ASPECT));
+  // rows per world unit. Only a build with the santa hat follows its own
+  // vertical extent (sceneHasHat): the hat grows the rat upward, so the old
+  // fixed 3.2 span clipped the pompom off the top. Every other build keeps the
+  // exact 3.2 / y=0 framing it had before the hat landed. Width is unchanged:
+  // ~9 units incl. tail.
+  const sceneH = sceneHasHat ? Math.max(3.2, sceneYMax - sceneYMin) : 3.2;
+  const sceneCy = sceneHasHat ? (sceneYMax + sceneYMin) / 2 : 0;
+  const scale = dynZoom * Math.min((ROWS * 0.88) / sceneH, COLS * 0.96 / (9 * CHAR_ASPECT));
 
   // smooth zoom eases toward the wheel target
   if (state.smoothZoom) zoom += (zoomTarget - zoom) * Math.min(1, dt * 6 * state.zoomSpeed);
@@ -121,9 +138,16 @@ function frame(now) {
     // clear
     grid.fill(-1e9);
     carveMask.fill(0);
+    hatMask.fill(0);
 
     // POLYGON mode draws the wireframe mesh instead of the shaded point cloud
     const polygon = state.renderMode === "POLYGON";
+    // a mode switch swaps geometry semantics (cells vs mesh edges), so the old
+    // frame's cells cannot act as the incumbent for the new one
+    if (state.renderMode !== frameHystMode) {
+      frameHystMode = state.renderMode;
+      resetHysteresis();
+    }
     const cloud = polygon ? mpts : pts;
     if (polygon && pcol.length < cloud.length) {
       pcol = new Int32Array(cloud.length); prow = new Int32Array(cloud.length);
@@ -134,18 +158,18 @@ function frame(now) {
     for (let i = 0; i < cloud.length; i++) {
       const p = cloud[i];
       if (polygon) pcol[i] = -1; // stale projections must not draw
+      // WALK shifts the leg along the body X axis, so apply it before yaw
+      const x0 = idle && p.leg !== undefined ? p.x + idlePointX(idle, p) : p.x;
       // yaw around Y
-      const x1 = p.x * cy + p.z * sy;
-      const z1 = -p.x * sy + p.z * cy;
+      const x1 = x0 * cy + p.z * sy;
+      const z1 = -x0 * sy + p.z * cy;
       // pitch around X
       let y2 = p.y * cp - z1 * sp;
       const z2 = p.y * sp + z1 * cp;
-      // WAVE mode: jelly undulation along the body
-      if (motion === "WAVE") y2 += 0.14 * Math.sin(x1 * 2.5 + now * 0.004 + z1 * 2);
-      // WALK mode: diagonal-gait leg pumps
-      if (motion === "WALK" && p.tag) {
-        const off = p.tag === "FL" || p.tag === "BR" ? 0 : Math.PI;
-        y2 += 0.13 * Math.max(0, Math.sin(walkT + off));
+      // WAVE undulation + WALK gait, eased across a mode change. Body/tail
+      // points get no WALK offset, so skip the lookup unless WAVE is involved.
+      if (idle && (idle.waveNew || idle.waveOld || p.leg !== undefined || p.head)) {
+        y2 += idlePointDy(idle, p, x1, z1);
       }
       // entrance animation point effects
       if (ent < 1) {
@@ -158,7 +182,7 @@ function frame(now) {
 
       const col = Math.round(COLS / 2 + (x1 + xOff) * scale * CHAR_ASPECT);
       if (col < 0 || col >= COLS) continue;
-      const row = Math.round(ROWS / 2 - (y2 + yOff) * scale);
+      const row = Math.round(ROWS / 2 - (y2 - sceneCy + yOff) * scale);
       if (row < 0 || row >= ROWS) continue;
 
       if (polygon) {
@@ -171,6 +195,9 @@ function frame(now) {
       }
 
       const idx = row * COLS + col;
+      // strict greater-than: on an exact depth tie the first (lowest-index)
+      // point keeps the cell, so a tie resolves the same way every frame; the
+      // mesh-edge pass below uses the same rule
       if (z2 <= grid[idx]) continue;
       grid[idx] = z2;
 
@@ -186,10 +213,20 @@ function frame(now) {
         const d = nx1 * LIGHT[0] + ny2 * LIGHT[1] + nz2 * LIGHT[2];
         s = 0.5 + 0.5 * d;                 // lambert 0..1
         s = Math.pow(s, 0.85);
-        if (z2 < -0.4) s *= 0.55;          // dim far side slightly (cheap depth cue)
+        // smooth depth falloff: no change in front of the old -0.4 band edge,
+        // then eases to the same 0.55 floor by the back of the body instead of
+        // popping as a surface crosses a hard threshold
+        if (z2 < -0.4) {
+          const u = Math.min(1, (-0.4 - z2) * 1.1);
+          s *= 1 - 0.45 * u * u * (3 - 2 * u);
+        }
+        // cap cells keep a brightness floor, so the cone does not flicker dark
+        // as the rat spins; fur and body are untouched
+        if (p.part === "CAP") s = 0.62 + 0.38 * s;
       }
       chars[idx] = shadeChar(s);
       carveMask[idx] = p.carve ? 1 : 0;
+      hatMask[idx] = hatId(p.part);
     }
 
     // POLYGON: draw the mesh edges, z-buffered per cell
@@ -201,6 +238,8 @@ function frame(now) {
         const z0 = pz[ia], z1 = pz[ib];
         const fa = cloud[ia].f, fb = cloud[ib].f;
         const ca = cloud[ia].carve, cb = cloud[ib].carve;
+        const pa = cloud[ia].part, pb = cloud[ib].part;
+        const hat = pa === pb ? hatId(pa) : 0;
         const dx = Math.abs(x1 - x0), dy = Math.abs(y1 - y0);
         const sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1;
         const steps = Math.max(dx, dy) || 1;
@@ -208,6 +247,8 @@ function frame(now) {
         for (let k = 0; k <= steps; k++) {
           const z = z0 + (z1 - z0) * (k / steps);
           const idx = y * COLS + x;
+          // strict greater-than on a depth tie keeps the first edge, matching
+          // the point pass
           if (z > grid[idx]) {
             grid[idx] = z;
             let s;
@@ -218,10 +259,16 @@ function frame(now) {
                         ((pny[ia] + pny[ib]) * 0.5) * LIGHT[1] +
                         ((pnz[ia] + pnz[ib]) * 0.5) * LIGHT[2];
               s = Math.pow(0.5 + 0.5 * d, 0.85);
-              if (z < -0.4) s *= 0.55;      // dim far side, like the point cloud
+              // same smooth falloff as the point cloud
+              if (z < -0.4) {
+                const u = Math.min(1, (-0.4 - z) * 1.1);
+                s *= 1 - 0.45 * u * u * (3 - 2 * u);
+              }
+              if (pa === "CAP" && pb === "CAP") s = 0.62 + 0.38 * s;
             }
             chars[idx] = shadeChar(s);
             carveMask[idx] = ca && cb ? 1 : 0;
+            hatMask[idx] = hat;
           }
           if (k === steps) break;
           const e2 = 2 * err;
@@ -232,19 +279,62 @@ function frame(now) {
     }
 
     // build frame, clearing unused cells (outHtml escapes and wraps carved-face
-    // cells in negative-color spans; out stays plain for the fast textContent path)
+    // cells in negative-color spans and hat cells in their own tone; out stays
+    // plain for the fast textContent path)
     const escCh = (ch) => ch === "&" ? "&amp;" : ch === "<" ? "&lt;" : ch === ">" ? "&gt;" : ch;
-    let out = "", outHtml = "", anyCarve = false;
+    let out = "", outHtml = "", anyCarve = false, anyHat = false;
+    // Frame hysteresis: a cell keeps the reference glyph until the new winner
+    // beats the reference depth by HYST (is clearly in front of it). The
+    // reference refreshes every HYST_TICKS nominal 60 Hz ticks rather than
+    // every frame, so the retained glyph does not depend on how many frames
+    // were drawn (30 vs 60 fps stay identical) and retention is bounded.
+    // Rounding to the tick grid, not a float wall-time quotient, keeps a
+    // boundary from falling on one side for one rate and the other side for
+    // the other. Only runs while the view turns: a settled pose is already
+    // deterministic and must match the pre-T13 renderer exactly.
+    const win = Math.floor(Math.round(now / (1000 / 60)) / HYST_TICKS);
+    const refresh = win !== hystWin;
+    if (refresh) hystWin = win;
+    const hyst = !refresh && (dragging || Math.abs(velH) > 1e-3 || Math.abs(velV) > 1e-3);
     for (let r = 0; r < ROWS; r++) {
       const start = r * COLS;
       for (let c = 0; c < COLS; c++) {
         const idx = start + c;
-        if (grid[idx] === -1e9) chars[idx] = " ";
+        if (grid[idx] === -1e9) {
+          // An empty cell always clears immediately: holding the reference
+          // here leaves a trailing remnant of the rat during fast spins.
+          // The reference arrays stay frozen until the next refresh tick, so
+          // this output does not depend on how many frames were drawn (30 vs
+          // 60 fps stay identical).
+          chars[idx] = " ";
+          if (!hyst) {
+            hystChars[idx] = " ";
+            hystDepth[idx] = -1e9;
+            hystCarve[idx] = 0;
+            hystHat[idx] = 0;
+          }
+        } else if (hyst && hystChars[idx] !== " " &&
+                   grid[idx] <= hystDepth[idx] + HYST) {
+          // the challenger is not clearly in front of the reference: keep the
+          // reference glyph (and its masks) instead of flickering between them
+          chars[idx] = hystChars[idx];
+          carveMask[idx] = hystCarve[idx];
+          hatMask[idx] = hystHat[idx];
+        } else if (!hyst) {
+          hystChars[idx] = chars[idx];
+          hystDepth[idx] = grid[idx];
+          hystCarve[idx] = carveMask[idx];
+          hystHat[idx] = hatMask[idx];
+        }
         const ch = chars[idx];
         out += ch;
         if (carveMask[idx]) {
           anyCarve = true;
           outHtml += '<span class="carve">' + escCh(ch) + "</span>";
+        } else if (hatMask[idx]) {
+          anyHat = true;
+          outHtml += '<span class="' + (hatMask[idx] === 2 ? "hatcap" : "hatfur") + '">' +
+            escCh(ch) + "</span>";
         } else {
           outHtml += escCh(ch);
         }
@@ -253,8 +343,8 @@ function frame(now) {
     }
 
     if (party) {
-      // rainbow waves: each line rides its own hue (carved-face cells keep
-      // their negative colors via the nested .carve span)
+      // rainbow waves: each line rides its own hue (carved-face and hat cells
+      // keep their own colors via the nested spans)
       pre.innerHTML = outHtml
         .split("\n")
         .map((ln, r) => {
@@ -262,7 +352,7 @@ function frame(now) {
           return '<span style="color:hsl(' + h + ', 95%, 68%)">' + ln + "</span>";
         })
         .join("\n");
-    } else if (anyCarve) {
+    } else if (anyCarve || anyHat) {
       pre.innerHTML = outHtml;
     } else {
       pre.textContent = out;
@@ -345,6 +435,10 @@ function frame(now) {
       }
     }
   }
+
+  // wind field: the same rAF clock, throttled to 30 Hz inside drawWind. Held
+  // still while a modal covers the stage, like the stage render above.
+  drawWind(now, dt, settingsOpen || overlay.classList.contains("show"));
 
   requestAnimationFrame(frame);
 }
