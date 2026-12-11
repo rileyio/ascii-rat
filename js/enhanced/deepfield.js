@@ -18,30 +18,55 @@
  *  - form shading over the whole ramp: half lambert against a key light that is
  *    the shared LIGHT pulled toward the side (shading the flank with LIGHT's own
  *    +z leaves the whole side of the body on one tone — the flat '@' mass),
- *    with an 0.18 ambient floor, a soft fill from the opposite shoulder, two
- *    Blinn lobes (h^32 highlight, h^8 sheen) and a fresnel rim. Only specular
- *    and rim reach the top glyphs, so '@' means "highlight", not "body".
- *  - screen-space AO from the depth buffer: the averaged Laplacian of the depth
- *    only goes positive where the surface dips away from the viewer with nearer
- *    cells around it, i.e. in a real pocket (neck, leg roots, under the belly,
- *    the brim over the skull) — a rounded body never darkens just for being
- *    round, and a convex silhouette never darkens at all.
+ *    with an 0.16 ambient floor, a soft fill from the opposite shoulder, two
+ *    Blinn lobes (h^32 highlight, h^4 sheen) and a fresnel rim. The body maxes
+ *    out at 0.90, so only specular, rim and convex relief reach the top glyphs:
+ *    '@' means "highlight", not "body".
+ *  - screen-space relief from the depth buffer: the averaged Laplacian of the
+ *    depth is positive where the surface dips away from the viewer with nearer
+ *    cells around it — a real pocket (neck, leg roots, under the belly, the brim
+ *    over the skull), which darkens — and negative where it bulges toward the
+ *    viewer (haunch, shoulder, skull), which lifts. A rounded body never darkens
+ *    just for being round, and a convex silhouette never darkens at all.
  *  - part identity: hat cap red, hat fur white (both keep their form, fur is
- *    floored bright), eyes near-black with a bright catch-light and a dimmed
- *    socket ring, nose bright, and — in pumpkin season — the carved face cells
- *    as bright amber cells over the head.
+ *    floored bright) with a broken seam where the band meets the skull, eyes
+ *    drawn as a dark almond with one catch-light cell on the light side, nose
+ *    bright with a glint, and — in pumpkin season — the carved face cells as
+ *    bright amber cells over the head.
  *  - whiskers are thin lines taken from surf.whiskers and drawn in the cell
  *    layer with a slope-chosen glyph (- / \), instead of a point fan.
  *  - framing: the char grid is planned from the stage size and the projected
  *    box, so the text box fills the pane, and the auto-fit still cannot clip at
  *    zoom 2.5 (the fit is the largest scale that keeps the whole rat inside).
+ *    planGrid() owns the glyph size — nothing else may change fs/cols/rows, or
+ *    the two owners fight every other frame (that was the zoom-out flicker).
+ *
+ * Zoomed in, the pane must show MORE detail, not coarser glyphs (v5.1):
+ *  - the cell budget grows with zoom (~2.3x at zoom 2.5), which keeps 3-4px
+ *    glyphs there instead of 5-6px, so many more glyphs land on the same skin;
+ *  - the projection covers each point's whole projected lattice cell once that
+ *    cell spans several glyphs. A preset with a narrow profile (front, back)
+ *    zooms far past the 0.04 lattice, and leaving those columns empty is what
+ *    read as vertical stripes;
+ *  - the sub-cell multiplier S collapses to 1 in that case: it can only
+ *    re-sample the same point, and it is what made the stripes worse;
+ *  - fur: a world-space ridge field along the body axis (peak every ~0.10 world
+ *    units, i.e. the finest the lattice resolves) swings the shade to break the
+ *    one-glyph-per-row banding a smooth flank draws, and inks darker strokes on
+ *    its peaks. It fades in between zoom 1 and 1.9, so the wide views are
+ *    untouched;
+ *  - the bayer dither fades out as the fur fades in: it is what keeps a 3px
+ *    grid from banding, and at 4px it reads as a 4-row texture.
  *
  * Per-part colouring is unchanged from the rest of the app: body is the pane's
  * green, carve is amber, hat fur is white and the hat cap is red.
  */
 (function () {
   const CHAR_ASPECT = 1 / 0.6;      // cell height / width, same as common.js
-  const CELL_BUDGET = 36000;        // char cells at zoom 1, scaled by sqrt(zoom)
+  const CELL_BUDGET = 36000;        // char cells at zoom 1; planGrid() grows the
+                                    // budget with zoom so zooming IN adds detail
+                                    // instead of coarsening the glyphs
+  const CELL_ZOOM_LIN = 0.25;       // linear-in-zoom share of that growth
   const SUBCELL_CAP = 160000;       // S*S*cols*rows sub-cell budget
   const REALLOC_DELTA = 0.18;       // >18% cell-count change reallocs the grids
   const FIT_PAD = 1.5;              // empty char cells kept around the auto-fit box
@@ -50,19 +75,36 @@
                                     // the haunch bulge as a hard oval, reading as a sphere)
   const SPEC_BROAD_GAIN = 0.08;     // h^4 lobe: broad sheen that feathers the highlight
   const RIM_GAIN = 0.15;            // fresnel rim
-  const AMBIENT = 0.18, DIFFUSE = 0.80;  // body tone range 0.18..0.98, so only
-                                         // specular and rim reach the top glyphs
+  const AMBIENT = 0.16, DIFFUSE = 0.74;  // body tone range 0.16..0.90, so a lit
+                                         // flank stays on the upper ramp and only
+                                         // specular, rim and convex relief reach
+                                         // the top glyphs ('@' = highlight)
   const FILL_GAIN = 0.16;           // fill light on the shadow side
+  const BULGE_GAIN = 0.09;          // convex relief (haunch, shoulder, skull) lift
+  const FUR_GAIN = 0.22;            // shade depth at the peak of one fur stroke
+  const FUR_SWING = 0.10;           // bipolar part of the ridge: it breaks the
+                                    // tone bands a smooth flank would draw
+  const FUR_EDGE = 0.30;            // ridge value where a fur stroke starts
+  const FUR_PERIOD = 62;            // fur ridges per world unit across the body
+                                    // axis: ~0.10 units, 2.5 lattice cells, the
+                                    // finest a 0.04 lattice can resolve
+  const FUR_SKEW = 0.30;            // ... tilted along the body, so the strokes
+                                    // are not one whole lattice row at a time
   const CONTOUR = 0.7;              // ramp steps added on the silhouette
+  const SEAM_DROP = 1.3;            // ramp steps removed on the hat band's seam
   const AO_STRENGTH = 0.55;         // share of the shade screen-space AO may remove
   const AO_DEPTH = 1.20;            // world depth that counts as a full pocket
   const OV_EPS = 0.10;              // overlay (whisker / carve) depth tolerance
   const CARVE_BIAS = 0.08;          // lift carved cells over the pumpkin skin
   const FILL_MIN = 7;               // of 8 filled neighbours, to close a pinhole
-  const SAMPLE_K = 0;               // 0 = mesh vertices only (cheapest: ~32k),
-                                    // 1 = + quad centres, 2 = + edge midpoints
   const MIN_FS = 3;                 // smallest legible glyph, px
   const STRIDE = 2;                 // vertices skipped in the per-frame bounds scan
+  const QUAL_MIN = 0.6;             // adaptive cell-budget floor (slow machines)
+  const FILL_CAP = 1400000;         // sub-cell writes per frame the splat may cost
+  const MS_Z1 = 5, MS_Z25 = 8;      // frame ms the adaptive quality aims at, at
+                                    // zoom 1 and at zoom 2.5 (the pane's caps): it
+                                    // only gives quality back past 1.5x that, and
+                                    // takes it back below 0.6x
 
   // per-point classes
   const C_BODY = 0, C_FUR = 1, C_CAP = 2, C_STEM = 3, C_EYE = 4, C_NOSE = 5, C_CARVE = 6;
@@ -78,7 +120,7 @@
   let pre = null;
 
   // --- source geometry (rebuilt when the rat or the season changes) ---
-  let nSrc = 0, srcPos = null, srcNrm = null, srcCls = null, srcTex = null, srcDim = null;
+  let nSrc = 0, srcPos = null, srcNrm = null, srcCls = null, srcTex = null, srcFur = null, srcDim = null;
   let bndPos = null, nBnd = 0;      // exact vertices, for the auto-fit bounds scan
   let whiskSegs = null, nWhiskSeg = 0;
   let carvePos = null, nCarve = 0;
@@ -95,7 +137,13 @@
   let cZ = null, cS = null, cF = null, cFilled = null;
   let ovZ = null, ovK = null;       // overlay layer: 1 = carve, 2..4 = whisker glyph
   let rowsPlain = null, rowsHtml = null;
-  let lastSChange = -1e9;
+  let lastQChange = -1e9;
+  let slowN = 0;                    // consecutive slow checks (see the adaptive step)
+  let qual = 1;                     // adaptive cell-budget scale, 1 .. QUAL_MIN
+  let forceGrid = false;            // qual changed: replan even on a small drift
+  let furAmp = 0;                   // fur stroke strength for the current zoom
+  let detailK = 0;                  // 0 at zoom 1, 1 from ~1.9x up: the extra
+                                    // detail a zoomed-in pane can afford
   let srcH = 0.04;                  // lattice spacing of the surface vertices
   let planZoom = -1;                // shared zoom the current grid was planned for
   let lastBadge = "";
@@ -105,16 +153,32 @@
   let HX = 0, HY = 0, HZ = 1;       // Blinn half-vector (light + view), view space
   let KX = 0, KY = 1, KZ = 0;       // key light, pulled toward the side
   let FX = 0, FY = -1, FZ = 0;      // fill light, opposite shoulder
-  const plan = { cols: 0, rows: 0, fs: 0 }; // reused grid plan (no per-frame alloc)
+  const plan = { cols: 0, rows: 0, fs: 0, s: 0 }; // reused grid plan (no per-frame alloc)
+  let planSparse = false;           // the lattice is coarser than a glyph cell
 
   // eye centres + outward normals (2 sides), for the glaze
   const eyeCX = [0, 0], eyeCY = [0, 0], eyeCZ = [0, 0];
   const eyeNX = [0, 0], eyeNY = [0, 0], eyeNZ = [0, 0];
   const eyeOK = [false, false];
+  let eyeRw = 0.1;                  // eye radius, world units
+  let noseCX = 0, noseCY = 0, noseCZ = 0, noseOK = false;
 
   const esc = (ch) => ch === "&" ? "&amp;" : ch === "<" ? "&lt;" : ch === ">" ? "&gt;" : ch;
 
+  // how many sub-cells one point has to fill at a given scale (see the splat in
+  // render(): below ~3.4 the footprint is under-cover, above it is a full cell)
+  function latticeFill(s) {
+    const nc = srcH * s * CHAR_ASPECT, nr = srcH * s;
+    const c = nc > 3.4 ? Math.min(9, Math.ceil(nc)) : Math.max(1, Math.ceil(nc * 0.75));
+    const r = nr > 3.4 ? Math.min(9, Math.ceil(nr)) : Math.max(1, Math.ceil(nr * 0.75));
+    return c * r;
+  }
+
   function maxS() {
+    // the sub-cell grid only adds information while the lattice is finer than a
+    // cell; zoomed far past that it is much finer already, and S would only
+    // multiply the work for nothing (the splat covers plain lattice cells then)
+    if (planSparse) return 1;
     return Math.max(1, Math.min(3, Math.floor(Math.sqrt(SUBCELL_CAP / Math.max(1, cols * rows)))));
   }
 
@@ -141,38 +205,25 @@
   function buildFrom(s, a) {
     bndPos = s.pos;
     nBnd = s.nv * 3;
-    // the vertex cloud is the cheapest source with even coverage; samples(k)
-    // doubles or quadruples the per-frame projection cost for no visible gain
-    const smp = SAMPLE_K > 0 ? s.samples(SAMPLE_K)
-      : { n: s.nv, pos: s.pos, nrm: s.nrm, part: s.part };
-    nSrc = smp.n;
-    srcPos = smp.pos;
-    srcNrm = smp.nrm;
-    const part = smp.part;
-    const P2 = s.P || {};
-    const iEye = P2.EYE, iNose = P2.NOSE, iFur = P2.FUR, iCap = P2.CAP, iStem = P2.STEM;
-
-    srcCls = new Uint8Array(nSrc);
-    srcTex = new Float32Array(nSrc);
-    srcDim = new Float32Array(nSrc);
-    srcDim.fill(1);
-    eyeOK[0] = eyeOK[1] = false;
 
     // eye centres, one per side (the rat faces +X, so the sides are ±Z), and
     // the nose centre: the nose is a 0.07 bump on the snout tip, far too small
     // to own whole cells, so its neighbourhood is painted as nose instead
+    const part = s.part;
     const exC = [0, 0], eyC = [0, 0], ezC = [0, 0], ec = [0, 0];
     const enX = [0, 0], enY = [0, 0], enZ = [0, 0];
     let nxC = 0, nyC = 0, nzC = 0, nc = 0;
-    for (let i = 0, i3 = 0; i < nSrc; i++, i3 += 3) {
+    const nv = s.nv;
+    for (let i = 0, i3 = 0; i < nv; i++, i3 += 3) {
       const p = part[i];
-      if (p === iNose) { nxC += srcPos[i3]; nyC += srcPos[i3 + 1]; nzC += srcPos[i3 + 2]; nc++; continue; }
-      if (p !== iEye) continue;
-      const k = srcPos[i3 + 2] >= 0 ? 1 : 0;
-      exC[k] += srcPos[i3]; eyC[k] += srcPos[i3 + 1]; ezC[k] += srcPos[i3 + 2]; ec[k]++;
-      enX[k] += srcNrm[i3]; enY[k] += srcNrm[i3 + 1]; enZ[k] += srcNrm[i3 + 2];
+      if (p === s.P.NOSE) { nxC += s.pos[i3]; nyC += s.pos[i3 + 1]; nzC += s.pos[i3 + 2]; nc++; continue; }
+      if (p !== s.P.EYE) continue;
+      const k = s.pos[i3 + 2] >= 0 ? 1 : 0;
+      exC[k] += s.pos[i3]; eyC[k] += s.pos[i3 + 1]; ezC[k] += s.pos[i3 + 2]; ec[k]++;
+      enX[k] += s.nrm[i3]; enY[k] += s.nrm[i3 + 1]; enZ[k] += s.nrm[i3 + 2];
     }
     for (let k = 0; k < 2; k++) {
+      eyeOK[k] = false;
       if (!ec[k]) continue;
       exC[k] /= ec[k]; eyC[k] /= ec[k]; ezC[k] /= ec[k];
       eyeCX[k] = exC[k]; eyeCY[k] = eyC[k]; eyeCZ[k] = ezC[k];
@@ -180,53 +231,11 @@
       eyeNX[k] = enX[k] / nl; eyeNY[k] = enY[k] / nl; eyeNZ[k] = enZ[k] / nl;
       eyeOK[k] = true;
     }
-    if (nc) { nxC /= nc; nyC /= nc; nzC /= nc; }
-    const eyeR = Math.max(0.05, 0.1 * (a.state.rat.eyeSize || 1));
-    const sockR = eyeR * 2.6;
-    // the eye sits flush in the skull, so its own surface is only a sliver: the
-    // disc is widened to ~4 cells so the dark eye and its catch-light resolve
-    const eyeDiscR2 = eyeR * eyeR * 2.6;
-    const noseR2 = 0.025;             // ~2 cells around the snout tip
-
-    for (let i = 0, i3 = 0; i < nSrc; i++, i3 += 3) {
-      const p = part[i];
-      let cl = C_BODY;
-      if (p === iFur) cl = C_FUR;
-      else if (p === iCap) cl = C_CAP;
-      else if (p === iStem) cl = C_STEM;
-      else if (p === iEye) cl = C_EYE;
-      else if (p === iNose) cl = C_NOSE;
-      const x = srcPos[i3], y = srcPos[i3 + 1], z = srcPos[i3 + 2];
-      if (cl === C_BODY) {
-        if (nc) {
-          const dx = x - nxC, dy = y - nyC, dz = z - nzC;
-          if (dx * dx + dy * dy + dz * dz < noseR2) cl = C_NOSE;
-        }
-        if (ec[0] || ec[1]) {
-          for (let k = 0; k < 2; k++) {
-            if (!ec[k]) continue;
-            const dx = x - exC[k], dy = y - eyC[k], dz = z - ezC[k];
-            if (dx * dx + dy * dy + dz * dz < eyeDiscR2) { cl = C_EYE; break; }
-          }
-        }
-      }
-      srcCls[i] = cl;
-      // world-space grain: it rides the body instead of shimmering in screen space
-      srcTex[i] = Math.sin(x * 5.1 + z * 3.7) * 0.62
-                + Math.sin(y * 9.3 - x * 2.9 + z * 1.7) * 0.38;
-      // dim a thin ring around each eye so the near-black eye reads at a glance
-      if (cl === C_BODY && (ec[0] || ec[1])) {
-        let d2 = 1e9;
-        for (let k = 0; k < 2; k++) {
-          if (!ec[k]) continue;
-          const dx = x - exC[k], dy = y - eyC[k], dz = z - ezC[k];
-          const q = dx * dx + dy * dy + dz * dz;
-          if (q < d2) d2 = q;
-        }
-        const d = Math.sqrt(d2);
-        if (d < sockR && d > eyeR * 0.75) { srcDim[i] = 0.78; srcTex[i] = 0; }
-      }
-    }
+    if (nc) {
+      noseCX = nxC / nc; noseCY = nyC / nc; noseCZ = nzC / nc;
+      noseOK = true;
+    } else noseOK = false;
+    eyeRw = Math.max(0.05, 0.1 * (a.state.rat.eyeSize || 1));
 
     // whiskers: flat world-space segment list, marched in screen space per frame
     const wl = s.whiskers || [];
@@ -257,6 +266,77 @@
       }
       if (arr.length) { carvePos = new Float32Array(arr); nCarve = arr.length / 3; }
     }
+
+    buildSet(s);
+  }
+
+  // Per-vertex lookups the cell passes need: part class, world-space grain, the
+  // fur ridge and the eye-socket dim.
+  function buildSet(s) {
+    const n = s.nv, pos = s.pos, part = s.part;
+    const P2 = s.P || {};
+    const iEye = P2.EYE, iNose = P2.NOSE, iFur = P2.FUR, iCap = P2.CAP, iStem = P2.STEM;
+    const cls = new Uint8Array(n);
+    const tex = new Float32Array(n);
+    const fur = new Float32Array(n);
+    const dim = new Float32Array(n);
+    dim.fill(1);
+    const sockR = eyeRw * 2.6;
+    // the eye sits flush in the skull, so its own surface is only a sliver: the
+    // disc is widened to ~4 cells so the dark eye and its catch-light resolve
+    const eyeDiscR2 = eyeRw * eyeRw * 2.6;
+    const noseR2 = 0.025;             // ~2 cells around the snout tip
+    for (let i = 0, i3 = 0; i < n; i++, i3 += 3) {
+      const p = part[i];
+      let cl = C_BODY;
+      if (p === iFur) cl = C_FUR;
+      else if (p === iCap) cl = C_CAP;
+      else if (p === iStem) cl = C_STEM;
+      else if (p === iEye) cl = C_EYE;
+      else if (p === iNose) cl = C_NOSE;
+      const x = pos[i3], y = pos[i3 + 1], z = pos[i3 + 2];
+      if (cl === C_BODY) {
+        if (noseOK) {
+          const dx = x - noseCX, dy = y - noseCY, dz = z - noseCZ;
+          if (dx * dx + dy * dy + dz * dz < noseR2) cl = C_NOSE;
+        }
+        if (eyeOK[0] || eyeOK[1]) {
+          for (let j = 0; j < 2; j++) {
+            if (!eyeOK[j]) continue;
+            const dx = x - eyeCX[j], dy = y - eyeCY[j], dz = z - eyeCZ[j];
+            if (dx * dx + dy * dy + dz * dz < eyeDiscR2) { cl = C_EYE; break; }
+          }
+        }
+      }
+      cls[i] = cl;
+      // world-space grain: it rides the body instead of shimmering in screen space
+      tex[i] = Math.sin(x * 5.1 + z * 3.7) * 0.62
+             + Math.sin(y * 9.3 - x * 2.9 + z * 1.7) * 0.38;
+      // fur ridges: bands running along the body's long axis (world X), skewed
+      // along it and broken by a second, incommensurate harmonic, so the strokes
+      // wander like fur instead of turning into one lattice row of scanlines
+      const fu = y * FUR_PERIOD + z * FUR_PERIOD * 0.5 + x * FUR_PERIOD * FUR_SKEW;
+      fur[i] = Math.sin(fu) * 0.70 + Math.sin(fu * 1.87 + 1.7) * 0.30;
+      // dim a thin ring around each eye so the near-black eye reads at a glance
+      if (cl === C_BODY && (eyeOK[0] || eyeOK[1])) {
+        let d2 = 1e9;
+        for (let j = 0; j < 2; j++) {
+          if (!eyeOK[j]) continue;
+          const dx = x - eyeCX[j], dy = y - eyeCY[j], dz = z - eyeCZ[j];
+          const q = dx * dx + dy * dy + dz * dz;
+          if (q < d2) d2 = q;
+        }
+        const d = Math.sqrt(d2);
+        if (d < sockR && d > eyeRw * 0.75) { dim[i] = 0.78; tex[i] = 0; }
+      }
+    }
+    nSrc = n;
+    srcPos = pos;
+    srcNrm = s.nrm;
+    srcCls = cls;
+    srcTex = tex;
+    srcFur = fur;
+    srcDim = dim;
   }
 
   // ---------- grid planning ----------
@@ -271,7 +351,12 @@
     const dx = Math.max(0.4, 2 * bx);
     const dy = Math.max(0.4, byMax - byMin);
     const zoom = a.view.zoom;
-    const budget = Math.round(CELL_BUDGET * (0.55 + 0.45 * Math.sqrt(zoom)));
+    // Zooming in must reveal MORE detail, not coarsen it. The rat overflows the
+    // pane, so the visible area — and with it the number of px a cell has to
+    // cover — grows with zoom; a fixed cell count would answer that by making
+    // every glyph bigger. The budget follows the visible area instead.
+    const budget = Math.round(CELL_BUDGET *
+      (0.55 + 0.45 * Math.sqrt(zoom)) * (0.75 + CELL_ZOOM_LIN * zoom) * qual);
     const minFs = zoom > 1.6 && w > 620 ? 2 : MIN_FS;
     let bestCells = 0;
     plan.cols = 0; plan.rows = 0; plan.fs = 0;
@@ -285,9 +370,13 @@
       const r = Math.min(rmax, Math.ceil(dy * s + 2 * FIT_PAD));
       const cells = c * r;
       if (cells > budget) continue;      // too fine for the cell budget
+      // every point covers its own projected lattice cell, so once the lattice
+      // spans several glyphs the fill work per frame grows with the square of
+      // the glyph count: past the cap the coarser glyph is the honest choice
+      if (latticeFill(s) * nSrc > FILL_CAP) continue;
       // every f renders the rat at the same px size (pane fit x zoom), so take
       // the finest glyph grid that fits the budget
-      if (cells > bestCells) { bestCells = cells; plan.cols = c; plan.rows = r; plan.fs = f; }
+      if (cells > bestCells) { bestCells = cells; plan.cols = c; plan.rows = r; plan.fs = f; plan.s = s; }
     }
     if (!plan.cols) {
       // tiny pane or a budget too small for any box: fall back
@@ -295,7 +384,11 @@
       plan.fs = f;
       plan.cols = Math.max(24, Math.min(Math.floor(w / (f * 0.6)), Math.round(budget / 12)));
       plan.rows = Math.max(8, Math.floor(h / f));
+      plan.s = Math.min(w / (f * 0.6), h / f) / Math.max(dx * CHAR_ASPECT, dy);
     }
+    // how many glyph cells one surface-lattice step spans: past ~3.4 the
+    // sub-cell grid can only re-sample the same point, so it is switched off
+    planSparse = srcH * plan.s > 3.4;
   }
 
   function alloc() {
@@ -324,29 +417,27 @@
   }
 
   // ---------- shading ----------
-  // rnx/rny/rnz are the view-space normal, tex/dim the per-point grain and the
-  // eye-socket dim, z the view-space depth
-  function shadeAt(cls, rnx, rny, rnz, tex, dim, z) {
+  // rnx/rny/rnz are the view-space normal, tex/fur/dim the per-point grain, the
+  // fur ridge and the eye-socket dim, z the view-space depth
+  function shadeAt(cls, rnx, rny, rnz, tex, fur, dim, z) {
     // key term: half lambert, so the body runs bright -> dark instead of
-    // sitting on one tone. The curve (0.55 l + 0.45 l^2) opens the mid-tones.
+    // sitting on one tone. The curve (0.8 l + 0.2 l^2) opens the mid-tones.
     const dk = rnx * KX + rny * KY + rnz * KZ;
     const l = dk > 0 ? dk : 0;
 
     if (cls === C_EYE) {
-      // near-black with a small bright catch-light: at cell resolution that is
-      // the only way the eye reads as an eye and not as a hole
-      let s = 0.09;
-      if (l > 0.72) { const q = (l - 0.72) * 3.6; s += q * q * 1.35; }
-      return s > 1 ? 1 : s;
+      // near-black; the drawn almond and its catch-light are placed in the cell
+      // pass, where their shape can be controlled
+      return 0.07 + 0.10 * l;
     }
-    if (cls === C_NOSE) return 0.84 + 0.14 * l;
+    if (cls === C_NOSE) return 0.80 + 0.14 * l;
 
     let s;
     // linear half-lambert with a slight L^2 term: the mid-tones stay open (a
     // pure L^2 curve leaves the whole flank in the dark half of the ramp)
     const base = AMBIENT + DIFFUSE * (0.8 * l + 0.2 * l * l);
-    if (cls === C_CAP) s = 0.20 + 0.62 * l;        // cloth: deep red, keeps its form
-    else if (cls === C_FUR) s = 0.60 + 0.34 * l;   // white brim / pompom, floored bright
+    if (cls === C_CAP) s = 0.20 + 0.58 * l;        // cloth: deep red, keeps its form
+    else if (cls === C_FUR) s = 0.60 + 0.30 * l;   // white brim / pompom, floored bright
     else if (cls === C_STEM) s = 0.18 + 0.60 * l;
     else s = base;
 
@@ -369,7 +460,19 @@
       const fr = 1 - az;
       s += fr * fr * fr * RIM_GAIN;
     }
-    if (opt.fur) s += tex * TEX_SCALE * TEX_AMP[cls];
+    if (opt.fur) {
+      // grain everywhere, plus fur strokes where the grid can resolve them
+      s += tex * TEX_SCALE * TEX_AMP[cls];
+      if (furAmp > 0 && cls === C_BODY) {
+        // a smooth flank shades to one glyph per cell row; the ridge swing
+        // breaks those bands along the body and the stroke peak inks the lines
+        s += fur * FUR_SWING * detailK;
+        if (fur > FUR_EDGE) {
+          const st = (fur - FUR_EDGE) / (1 - FUR_EDGE);
+          s -= st * st * furAmp;
+        }
+      }
+    }
     s *= dim;
     if (s > 1) s = 1;
     if (s < 0) s = 0;
@@ -471,6 +574,29 @@
     // the one way the auto-fit could ever clip
     bx *= 1.02; byMax += 0.02; byMin -= 0.02;
 
+    // --- adaptive quality: the sub-cell multiplier and, when even S=1 is too
+    // slow, the cell budget. Judge by frame ms only (fps is meaningless while
+    // the tab is hidden) and rate limit every step so it cannot oscillate. ---
+    const ms = a.fpsInfo.ms;
+    const msTarget = MS_Z1 + (MS_Z25 - MS_Z1) * Math.min(1, Math.max(0, (a.view.zoom - 1) / 1.5));
+    // a grid change always lands as one expensive frame (realloc + a fresh
+    // 50k-cell write), so a slowdown only counts once it persists past two
+    // checks: zooming can never flash a coarser grid for a moment
+    if (ms > msTarget * 1.5) slowN++; else slowN = 0;
+    if (now - lastQChange > 900 && ms > 0.5) {
+      const wasS = S;
+      let changed = false;
+      if (slowN >= 2) {
+        if (S > 1) { S -= 1; changed = true; }
+        else if (qual > QUAL_MIN) { qual = Math.max(QUAL_MIN, qual - 0.25); forceGrid = true; changed = true; }
+      } else if (ms < msTarget * 0.62) {
+        if (S < maxS()) { S += 1; changed = true; }
+        else if (qual < 1) { qual = Math.min(1, qual + 0.25); forceGrid = true; changed = true; }
+      }
+      // a cell-budget step reallocs through useGrid(); only an S step needs it here
+      if (changed) { lastQChange = now; if (S !== wasS) alloc(); }
+    }
+
     // --- grid: planned from the stage and the projected box, reallocated only
     // on a material change so the buffers are not rebuilt every frame ---
     planGrid(a, bx, byMin, byMax);
@@ -485,23 +611,15 @@
       const drift = Math.abs(planCells - curCells) / curCells > REALLOC_DELTA;
       const density = plan.fs !== fs && (plan.fs > fs || Math.abs(plan.fs - fs) / fs > 0.26);
       const zoomed = a.view.zoom !== planZoom;
-      if (tooBig || drift || density || zoomed) {
+      if (tooBig || drift || density || zoomed || forceGrid) {
         useGrid(plan);
         planZoom = a.view.zoom;
-      } else if (fitNow > fs) {
-        fs = fitNow;
-        pre.style.fontSize = fs + "px";
+        forceGrid = false;
       }
-    }
-
-    // --- adaptive sub-cell multiplier, with a cooldown so it cannot oscillate.
-    // Judge by frame ms only: fps is meaningless while the tab is hidden. ---
-    if (now - lastSChange > 900) {
-      const ms = a.fpsInfo.ms;
-      let ns = S;
-      if (ms > 9 && S > 1) ns = S - 1;
-      else if (ms < 6 && S < maxS()) ns = S + 1;
-      if (ns !== S) { S = ns; lastSChange = now; alloc(); }
+      // (no "grow the font to fill the stage" step: planGrid owns the glyph
+      // size. Since the grid is the rat's box ∩ pane, it is smaller than the
+      // pane when zoomed out; growing the font there fought planGrid's choice
+      // every other frame — the zoom-out flicker.)
     }
 
     // --- scale: pane fit x shared zoom (the wireframe's rule). An axis where
@@ -522,22 +640,33 @@
     const kc = scale * CHAR_ASPECT;
     const cc0 = cols * 0.5, cr0 = rows * 0.5;
 
-    const badge = "S" + S + " " + cols + "×" + rows;
+    const badge = "S" + S + " " + cols + "×" + rows + (qual < 1 ? " q" + Math.round(qual * 100) : "");
     if (badge !== lastBadge) { a.badge(badge); lastBadge = badge; }
+
+    // --- how much surface detail this zoom can carry: the fur strokes ride it,
+    // and it trades the screen-space dither (which at 4px glyphs reads as a
+    // bayer-row texture) for the world-space fur grain, which rides the body ---
+    detailK = Math.min(1, Math.max(0, (zoom - 1.05) / 0.85));
+    furAmp = opt.fur ? FUR_GAIN * detailK : 0;
 
     // --- project the surface into the S× finer sub-grid ---
     const ss = scale * S;
     const kx = ss * CHAR_ASPECT;
+    // splat footprint: the surface-nets vertices sit on a regular lattice of
+    // spacing srcH; where that spacing projects to more than one sub-cell the
+    // lattice leaves empty sub-columns and the far side shows through (speckle
+    // and hairline columns). Each point covers its own projected spacing, and
+    // once that spacing is many cells wide it covers the whole lattice cell the
+    // point stands for: leaving those columns empty is what reads as stripes
+    // when a preset with a narrow profile is zoomed in hard.
+    const needC = srcH * kx, needR = srcH * ss;
+    const spC = needC > 3.4 ? Math.min(9, Math.ceil(needC) - 1) : Math.max(0, Math.ceil(needC * 0.75) - 1);
+    const spR = needR > 3.4 ? Math.min(9, Math.ceil(needR) - 1) : Math.max(0, Math.ceil(needR * 0.75) - 1);
+
     const hc = sCols * 0.5, hr = sRows * 0.5;
     const eps = EPS_SUB / ss;
     const N = srcNrm;
     zbuf.fill(-1e9);
-    // splat footprint: the surface-nets vertices sit on a regular lattice of
-    // spacing srcH; where that spacing projects to more than one sub-cell the
-    // lattice leaves empty sub-columns and the far side shows through (speckle
-    // and hairline columns). Each point covers its own projected spacing.
-    const spC = Math.min(3, Math.max(0, Math.ceil(srcH * kx * 0.75) - 1));
-    const spR = Math.min(3, Math.max(0, Math.ceil(srcH * ss * 0.75) - 1));
     for (let i = 0, i3 = 0; i < nSrc; i++, i3 += 3) {
       const x = P[i3], y = P[i3 + 1], z = P[i3 + 2];
       const x1 = x * cy + z * sy;
@@ -560,7 +689,7 @@
         let idx = rr * sCols + c0;
         for (let cc = c0; cc <= c1; cc++, idx++) {
           if (rz <= zbuf[idx]) continue;
-          if (shade < 0) shade = shadeAt(srcCls[i], nx1, ny0 * cp - nz1 * sp, vnz, srcTex[i], srcDim[i], rz);
+          if (shade < 0) shade = shadeAt(srcCls[i], nx1, ny0 * cp - nz1 * sp, vnz, srcTex[i], srcFur[i], srcDim[i], rz);
           zbuf[idx] = rz;
           sbuf[idx] = shade;
           fbuf[idx] = srcCls[i];
@@ -661,12 +790,14 @@
       }
     }
 
-    // --- screen-space AO: the Laplacian of the depth buffer. A crease (neck,
-    // leg roots, under the belly, the brim over the skull) is a local MINIMUM of
-    // depth — the surface dips away from the viewer with nearer cells on both
-    // sides — while a convex silhouette is a local maximum. So the averaged
-    // (neighbour - self) difference only goes positive in the pockets, and a
-    // rounded body never darkens just for being round. ---
+    // --- screen-space relief: the Laplacian of the depth buffer. A crease
+    // (neck, leg roots, under the belly, the brim over the skull) is a local
+    // MINIMUM of depth — the surface dips away from the viewer with nearer cells
+    // on both sides — where the averaged (neighbour - self) difference goes
+    // positive, so a rounded body never darkens just for being round. A local
+    // maximum is the opposite: the surface bulging toward the viewer, which is
+    // form, so once the grid is fine enough to tell relief from the lattice
+    // (zoom) it gets a slight lift instead. ---
     if (opt.ao) {
       const k = scale / AO_DEPTH;
       for (let r = 0; r < rows; r++) {
@@ -688,18 +819,26 @@
           if (r + 1 < rows && c + 1 < cols) { const j = ci + cols + 1; if (cFilled[j]) { acc += (cZ[j] - z) * 0.5; cnt += 0.5; } }
           if (cnt < 2) continue;
           let o = (acc / cnt) * k;
-          if (o <= 0) continue;
-          if (o > 1) o = 1;
-          o = o * o * (3 - 2 * o);
-          cS[ci] *= 1 - AO_STRENGTH * o;
+          if (o > 0) {
+            if (o > 1) o = 1;
+            o = o * o * (3 - 2 * o);
+            cS[ci] *= 1 - AO_STRENGTH * o;
+          } else if (o < 0 && detailK > 0) {
+            // a bulge, not a pocket: lift it, in step with the zoom (so the
+            // wide views keep exactly the tone they had)
+            o = -o;
+            if (o > 1) o = 1;
+            o = o * o * (3 - 2 * o);
+            cS[ci] *= 1 + BULGE_GAIN * o * detailK;
+          }
         }
       }
     }
 
-    // --- eye glaze: the eye is a flat disc merged into the skull, so its
-    // normals never reach the mirror direction and no specular fires there. The
-    // glint is placed instead — one cell up-light from the visible eye centre,
-    // only while that eye faces the viewer ---
+    // --- eye glaze: the eye is a flat disc merged into the skull, so its own
+    // normals never reach the mirror direction and no specular fires there. Draw
+    // the lens instead: a dark almond over the socket with one catch-light cell
+    // up-light of its centre, only while that eye faces the viewer ---
     for (let k = 0; k < 2; k++) {
       if (!eyeOK[k]) continue;
       const nx1 = eyeNX[k] * cy + eyeNZ[k] * sy;
@@ -708,15 +847,63 @@
       const ex1 = eyeCX[k] * cy + eyeCZ[k] * sy;
       const ez1 = -eyeCX[k] * sy + eyeCZ[k] * cy;
       const ez = eyeCY[k] * sp + ez1 * cp;
-      const col = Math.round(cc0 + ex1 * kc) - 1;
-      const row = Math.round(cr0 - (eyeCY[k] * cp - ez1 * sp - cyP) * scale) - 1;
-      if (col < 0 || col >= cols || row < 0 || row >= rows) continue;
-      const ci = row * cols + col;
-      if (!cFilled[ci]) continue;
-      const dz = cZ[ci] - ez;
-      if (dz > 0.3 || dz < -0.3) continue;            // covered by something
-      cS[ci] = 1;
-      cF[ci] = C_EYE;
+      const ec = Math.round(cc0 + ex1 * kc);
+      const er = Math.round(cr0 - (eyeCY[k] * cp - ez1 * sp - cyP) * scale);
+      if (ec < 0 || ec >= cols || er < 0 || er >= rows) continue;
+      const ci0 = er * cols + ec;
+      if (!cFilled[ci0]) continue;
+      const dz0 = cZ[ci0] - ez;
+      if (dz0 > 0.3 || dz0 < -0.3) continue;          // covered by something
+      // the visible lens, in cells: it is a sliver of a sphere sunk in the
+      // skull, squashed along the head so it reads as an almond
+      const rw = eyeRw * 0.85, rh = eyeRw * 0.62;
+      const rc = Math.max(1, Math.round(rw * kc)), rr = Math.max(1, Math.round(rh * scale));
+      const lightC = (KX + FX) * 0.5 < 0 ? -1 : 1;    // catch-light toward the key
+      let glintC = 0, glintR = 0, glintD = 1e9;
+      for (let dr = -rr; dr <= rr; dr++) {
+        const row = er + dr;
+        if (row < 0 || row >= rows) continue;
+        for (let dc = -rc; dc <= rc; dc++) {
+          const col = ec + dc;
+          if (col < 0 || col >= cols) continue;
+          const q = (dc * dc) / (rc * rc) + (dr * dr) / (rr * rr);
+          if (q > 1) continue;
+          const ci = row * cols + col;
+          if (!cFilled[ci]) continue;
+          const dz = cZ[ci] - ez;
+          if (dz > 0.3 || dz < -0.3) continue;
+          cS[ci] = 0.06;
+          cF[ci] = C_EYE;
+          // the upper-left cell of the almond (from the key side) carries the
+          // catch-light; pick the one closest to it so the eye is always lit
+          const gx = dc - lightC * rc * 0.45, gy = dr + rr * 0.5;
+          const gd = gx * gx + gy * gy;
+          if (gd < glintD) { glintD = gd; glintC = col; glintR = row; }
+        }
+      }
+      if (glintD < 1e9) {
+        const ci = glintR * cols + glintC;
+        cS[ci] = 1;
+        cF[ci] = C_EYE;
+      }
+    }
+
+    // --- nose glint: the nose is bright already, but at zoom it needs one hot
+    // cell on its light side to read as wet ---
+    if (noseOK) {
+      const nx1 = noseCX * cy + noseCZ * sy;
+      const nz1 = -noseCX * sy + noseCZ * cy;
+      const nz = noseCY * sp + nz1 * cp;
+      const nc = Math.round(cc0 + nx1 * kc);
+      const nr = Math.round(cr0 - (noseCY * cp - nz1 * sp - cyP) * scale);
+      const nci = nr * cols + nc;
+      if (nc >= 1 && nc < cols - 1 && nr >= 1 && nr < rows - 1 && cFilled[nci] &&
+          cF[nci] === C_NOSE && cZ[nci] - nz < 0.3 && cZ[nci] - nz > -0.3) {
+        // one cell up and toward the key, inside the nose's own disc
+        const gc = nc + (KX < 0 ? -1 : 1), gr = nr - 1;
+        const gci = gr * cols + gc;
+        if (cF[gci] === C_NOSE) cS[gci] = 1;
+      }
     }
 
     // --- overlay layer: whiskers as thin slope-chosen lines, the pumpkin's
@@ -805,7 +992,11 @@
         }
         const cls = cF[ci];
         let s = cS[ci];
-        if (opt.dith) s += (bayerRow[c & 3] * 0.0625 - 0.5) * invSpan * DITH_AMP[cls];
+        if (opt.dith) {
+          // the bayer dither is what keeps a 3px glyph grid from banding; at 4px
+          // it reads as a 4-row texture, so it fades out as detail comes in
+          s += (bayerRow[c & 3] * 0.0625 - 0.5) * invSpan * DITH_AMP[cls] * (1 - 0.7 * detailK);
+        }
         if (opt.edge) {
           const rim = r === 0 || r === rows - 1 || c === 0 || c === cols - 1 ||
             !cFilled[ci - cols] || !cFilled[ci + cols] ||
@@ -813,6 +1004,13 @@
           // hat fur reads fluffier with a lighter rim, the body gains a crisp
           // drawn contour
           if (rim) s += (cls === C_FUR ? -0.8 : CONTOUR) * invSpan;
+          else if (cls === C_FUR && r > 1 && r + 1 < rows) {
+            // the band's seam against the skull is a dark line, broken up on a
+            // quarter of its cells so the edge reads as tufts, not a cut
+            if (cFilled[ci + cols] && cF[ci + cols] !== C_FUR && ((r * 5 + c * 3) & 3)) {
+              s -= SEAM_DROP * invSpan;
+            }
+          }
         }
         const ch = a.shadeChar(s);
         line += ch;

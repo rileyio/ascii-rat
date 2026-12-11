@@ -331,7 +331,9 @@ window.EnhancedDirs = window.EnhancedDirs || [];
   }
 
   function observeSize(pane) {
-    const ro = new ResizeObserver(() => {
+    // measure once now: ResizeObserver only delivers on a rendering frame, so a
+    // pane mounted in a hidden/minimized window would otherwise stay unsized
+    const measure = () => {
       const r = pane.stage.getBoundingClientRect();
       pane.w = Math.max(40, r.width);
       pane.h = Math.max(40, r.height);
@@ -341,8 +343,9 @@ window.EnhancedDirs = window.EnhancedDirs || [];
           probe.errors.push(pane.id + " resize: " + (err && err.message));
         }
       }
-    });
-    ro.observe(pane.stage);
+    };
+    measure();
+    new ResizeObserver(measure).observe(pane.stage);
   }
 
   function frame(now) {

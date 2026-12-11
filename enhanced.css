@@ -157,6 +157,29 @@ pre.chargrid .carve { color: var(--carve); text-shadow: 0 0 8px rgba(255, 176, 0
 pre.chargrid .hatfur { color: var(--hatfur); }
 pre.chargrid .hatcap { color: var(--hatcap); }
 
+/* BLUEPRINT: two registered layers on the same stage origin —
+   .bpdraw is the geometry on a zoom-adaptive grid (small glyphs = detail),
+   .bplabel is the annotation overlay at a fixed legible size (label cell =
+   LR drawing cells, so the notes sit exactly on the drawing's lattice). */
+.pane-blueprint .stage > pre.bpdraw {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 1;
+}
+.pane-blueprint .stage > pre.bplabel {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 2;
+  pointer-events: none;
+  color: var(--fg-bright);
+  cursor: default;
+}
+/* keep the pane's CRT scanlines + vignette over both layers, as on the other
+   panes (a z-indexed child would otherwise paint above the ::after overlay) */
+.pane-blueprint .stage::after { z-index: 3; }
+
 canvas.wire {
   image-rendering: pixelated;
   cursor: grab;

@@ -23,6 +23,15 @@
  * wide halo. The INK button A/Bs the mesh against the iso-contour rings
  * (surf.contours: x cross-sections + a sparser z family).
  *
+ * See-through is depth-aware (v6). A reduced-resolution buffer holds the
+ * nearest FRONT-surface view depth per pixel; everything hidden is dimmed by
+ * how far it sits behind that surface, Beer-Lambert style (alpha *= e^-d/TAU).
+ * A few mm behind a thin part — ear, leg, tail, hat brim — still reads, while
+ * the far wall of the body seen through the head is gone, and a per-cell budget
+ * of hidden alpha stops stacked layers from piling into moiré. The front skin,
+ * its rim, its specular and its ink are untouched, so the silhouette stays
+ * crisp. The X-RAY button (off by default) restores the old full see-through.
+ *
  * Colour by part (surf.part / surf.FORCE): phosphor body, #c81027 hat cap,
  * #eef6ff hat fur, bright accents on eyes and nose, amber on carved pumpkin
  * marks (overlaid from api.model.pts, they are not in the surface). Whiskers
@@ -66,8 +75,30 @@
   const NB = 96; // painter depth buckets
   const A_BASE = 13; // glass face alpha floor (of 255)
   const A_RIM = 132; // extra alpha at grazing angles
+  const A_SOLID = 18; // extra front-skin alpha at face-on angles (more occlusion)
   const BACK_A = 84; // back-ink blend
   const FOG_MAX = 0.34;
+
+  // See-through absorption. TAU is a WORLD length (the view z below is a plain
+  // rotation, so depths are world units): a layer a few mm behind the nearest
+  // front surface keeps most of its alpha, half a body thickness is gone.
+  const TAU = 0.24;
+  const ATT_MAX = 1.5; // depth behind the front surface that counts as "gone"
+  const ATT_MINK = 0.05; // residual hint of the deepest layers (keeps texture)
+  const HID_CAP = 128; // per-cell budget of stacked hidden alpha (anti-moiré)
+  const DEP_SHIFT = 2; // front-depth buffer runs at 1/4 device resolution
+  const NO_DEP = -1e9; // "no front surface at this cell"
+  const ATT_N = 256;
+  const ATT_SCALE = ATT_N / ATT_MAX;
+  // depth-behind -> alpha factor (0..255), with the deep floor baked in
+  const ATT = new Uint8Array(ATT_N + 1);
+  {
+    const fl = Math.round(ATT_MINK * 255);
+    for (let i = 0; i <= ATT_N; i++) {
+      const a = Math.exp(-(i / ATT_SCALE) / TAU) * 255;
+      ATT[i] = a < fl ? fl : a | 0;
+    }
+  }
 
   // per quality level: ink spacing (0 = family off) and glyph budget
   const STEP_X = [0.1, 0.14, 0.19];
@@ -96,6 +127,11 @@
   let buf32 = null;
   let pix8 = null;
 
+  // front-surface depth (device px >> DEP_SHIFT) + the hidden-alpha budget
+  let dep = null, hid = null, depW = 0, depH = 0;
+  let depOn = false; // is `dep` valid for this frame?
+  let xray = false; // X-RAY: the old full see-through, for comparison
+
   // bloom buffers (1/4 and 1/8 of the framebuffer)
   let glowA = null, glowActx = null, glowB = null, glowBctx = null;
   let gaW = 0, gaH = 0, gbW = 0, gbH = 0;
@@ -123,7 +159,7 @@
   let edgeSet = null;
 
   // whiskers (world points + segment index pairs), projected per frame
-  let wpw = null, wsi = null, wpx = null, wpy = null;
+  let wpw = null, wsi = null, wpx = null, wpy = null, wpz = null;
 
   // carved pumpkin marks (world points), overlaid only in pumpkin season
   let carveW = null, carveN = 0, carveOn = false;
@@ -138,6 +174,7 @@
   const F = {
     minZ: 0, zInv: 1, wantBack: false, wReg: 1, wSil: 2, glow: false,
     Lx: 0, Ly: 0, Lz: 0,
+    w: 255, // how much of this ink survives the see-through absorption
   };
 
   // glyph lattice
@@ -165,7 +202,8 @@
   function qualityLabel() {
     const skin = surf && surf.h < 0.07 ? "MED " : "CRS ";
     const t = (triCount / 1000).toFixed(1) + "kF";
-    return (level === 0 ? "Q0 FULL " : level === 1 ? "Q1 0.8x " : "Q2 LITE ") + skin + t;
+    return (level === 0 ? "Q0 FULL " : level === 1 ? "Q1 0.8x " : "Q2 LITE ") +
+      skin + t + (xray ? " XRAY" : "");
   }
 
   function applySize() {
@@ -181,6 +219,14 @@
     img = ctx.createImageData(W, H);
     buf32 = new Uint32Array(img.data.buffer);
     pix8 = new Uint8Array(img.data.buffer);
+
+    // front-depth + hidden-alpha buffers: one cell per 4x4 device pixels
+    depW = Math.max(4, (W + (1 << DEP_SHIFT) - 1) >> DEP_SHIFT);
+    depH = Math.max(4, (H + (1 << DEP_SHIFT) - 1) >> DEP_SHIFT);
+    if (!dep || dep.length < depW * depH) {
+      dep = new Float32Array(depW * depH);
+      hid = new Uint8Array(depW * depH);
+    }
 
     // glyph cell map: cell size never drops below 7 device px
     cellCap = Math.max(8, Math.ceil(W / 6)) * Math.max(8, Math.ceil(H / 6));
@@ -280,6 +326,7 @@
     wpw = new Float32Array(np * 3);
     wpx = new Float32Array(np);
     wpy = new Float32Array(np);
+    wpz = new Float32Array(np);
     wsi = new Uint32Array(ns * 2);
     let o = 0, k = 0, base = 0;
     for (let i = 0; i < wl.length; i++) {
@@ -396,7 +443,17 @@
       iBtn.textContent = inkMode === 0 ? "INK RINGS" : "INK MESH";
       buildInk();
     });
-    api.controls.append(gBtn, rBtn, iBtn);
+    // see-through: depth-absorbed glass (default) vs the old full x-ray look
+    const xBtn = document.createElement("span");
+    xBtn.className = "pbtn";
+    xBtn.textContent = "X-RAY";
+    xBtn.title = "see through every layer, as before the depth absorption";
+    xBtn.addEventListener("click", () => {
+      xray = !xray;
+      xBtn.classList.toggle("on", xray);
+      setBadge(qualityLabel());
+    });
+    api.controls.append(gBtn, rBtn, iBtn, xBtn);
     setBadge(qualityLabel());
   }
 
@@ -440,18 +497,30 @@
     pix8[o + 2] = (b * a + pix8[o + 2] * ia) >> 8;
   }
 
-  // flat 1px line, packed opaque colour, depth tested (grid)
+  // flat 1px line, packed opaque colour, depth tested (grid, edge cores). When
+  // the segment sits behind the visible skin it is blended at F.w instead, so
+  // hidden ink fades into the glass rather than cutting through it.
   function linePack(x0, y0, z0, x1, y1, z1, packed) {
+    const w = F.w;
+    if (w < 4) return;
+    const blend = w < 252;
+    const cr = packed & 255, cg = (packed >> 8) & 255, cb = (packed >>> 16) & 255;
     let x = Math.round(x0), y = Math.round(y0);
     const xb = Math.round(x1), yb = Math.round(y1);
     const dx = Math.abs(xb - x), dy = Math.abs(yb - y);
     const stx = x < xb ? 1 : -1, sty = y < yb ? 1 : -1;
     const steps = Math.max(dx, dy);
-    if (steps === 0) { plotPack(x, y, z0, packed); return; }
+    if (steps === 0) {
+      if (blend) plotMixZ(x, y, z0, cr, cg, cb, w);
+      else plotPack(x, y, z0, packed);
+      return;
+    }
     const inv = 1 / steps;
     let err = dx - dy;
     for (let k = 0; k <= steps; k++) {
-      plotPack(x, y, z0 + (z1 - z0) * k * inv, packed);
+      const zi = z0 + (z1 - z0) * k * inv;
+      if (blend) plotMixZ(x, y, zi, cr, cg, cb, w);
+      else plotPack(x, y, zi, packed);
       if (k === steps) break;
       const e2 = 2 * err;
       if (e2 > -dy) { err -= dy; x += stx; }
@@ -459,17 +528,52 @@
     }
   }
 
-  // flat 1px line, alpha blended, no depth test (back ink, whiskers)
-  function lineMix(x0, y0, x1, y1, r, g, b, a) {
+  // attenuation (0..255) for geometry at view depth z under device pixel x,y:
+  // exp(-dBehind / TAU) against the nearest front surface. 255 = unaffected.
+  function att8(x, y, z) {
+    if (!depOn) return 255; // no depth map this frame (Q2, or X-RAY)
+    const cx = Math.round(x) >> DEP_SHIFT, cy = Math.round(y) >> DEP_SHIFT;
+    if (cx < 0 || cy < 0 || cx >= depW || cy >= depH) return 255;
+    const fd = dep[cy * depW + cx];
+    if (fd < -1e8) return 255; // no skin over this pixel
+    const d = fd - z;
+    if (d <= 0) return 255; // in front of the skin (or on it)
+    const li = d * ATT_SCALE;
+    return ATT[li >= ATT_N ? ATT_N : li | 0];
+  }
+
+  // flat 1px line, alpha blended, drawn BEHIND the glass (back ink, whiskers):
+  // per-pixel depth attenuation plus a per-cell budget, so a stack of hidden
+  // layers cannot pile up into moiré. X-RAY skips both (the old look).
+  function lineBehind(x0, y0, z0, x1, y1, z1, r, g, b, a) {
     let x = Math.round(x0), y = Math.round(y0);
     const xb = Math.round(x1), yb = Math.round(y1);
     const dx = Math.abs(xb - x), dy = Math.abs(yb - y);
     const stx = x < xb ? 1 : -1, sty = y < yb ? 1 : -1;
     const steps = Math.max(dx, dy);
-    if (steps === 0) { plotMix(x, y, r, g, b, a); return; }
+    const inv = steps === 0 ? 0 : 1 / steps;
     let err = dx - dy;
     for (let k = 0; k <= steps; k++) {
-      plotMix(x, y, r, g, b, a);
+      let aa = a;
+      if (depOn) {
+        const cx = x >> DEP_SHIFT, cy = y >> DEP_SHIFT;
+        if (cx >= 0 && cy >= 0 && cx < depW && cy < depH) {
+          const ci = cy * depW + cx;
+          const fd = dep[ci];
+          if (fd > -1e8) {
+            const d = fd - (z0 + (z1 - z0) * k * inv);
+            if (d > 0) {
+              const li = d * ATT_SCALE;
+              aa = (a * ATT[li >= ATT_N ? ATT_N : li | 0] + 128) >> 8;
+              const spent = hid[ci];
+              if (spent >= HID_CAP) aa = 0;
+              else if (spent + aa > HID_CAP) aa = HID_CAP - spent;
+              if (aa > 0) hid[ci] = spent + aa;
+            }
+          }
+        }
+      }
+      if (aa > 1) plotMix(x, y, r, g, b, aa);
       if (k === steps) break;
       const e2 = 2 * err;
       if (e2 > -dy) { err -= dy; x += stx; }
@@ -498,6 +602,9 @@
     const inv = dx > 0 ? 1 / dx : 0;
     const ox = steep ? 1 : 0; // perpendicular neighbour
     const oy = steep ? 0 : 1;
+    const w = F.w;
+    if (w < 4) return;
+    const blend = w < 252;
     let yy = ya;
     for (let x = xa; x <= xb; x++) {
       const zi = z0 + (z1 - z0) * ((x - xa) * inv);
@@ -506,17 +613,22 @@
       const px = steep ? yi : x;
       const py = steep ? x : yi;
       if (f < 0.5) {
-        plotPack(px, py, zi, packed);
-        const a1 = (f * 300) | 0;
+        if (blend) plotMixZ(px, py, zi, r, g, b, w);
+        else plotPack(px, py, zi, packed);
+        const a1 = (((f * 300) | 0) * w) >> 8;
         if (a1 > 6) plotMixZ(px + ox, py + oy, zi, r, g, b, a1);
       } else {
-        plotPack(px + ox, py + oy, zi, packed);
-        const a0 = ((1 - f) * 300) | 0;
+        if (blend) plotMixZ(px + ox, py + oy, zi, r, g, b, w);
+        else plotPack(px + ox, py + oy, zi, packed);
+        const a0 = ((((1 - f) * 300) | 0) * w) >> 8;
         if (a0 > 6) plotMixZ(px, py, zi, r, g, b, a0);
       }
       if (thick > 1) {
-        plotMixZ(px - ox, py - oy, zi, r, g, b, 118);
-        plotMixZ(px + ox * 2, py + oy * 2, zi, r, g, b, 118);
+        const a2 = (118 * w) >> 8;
+        if (a2 > 4) {
+          plotMixZ(px - ox, py - oy, zi, r, g, b, a2);
+          plotMixZ(px + ox * 2, py + oy * 2, zi, r, g, b, a2);
+        }
       }
       yy += grad;
     }
@@ -524,6 +636,8 @@
 
   // soft wide halo for silhouettes: blended only, no packed core
   function lineGlow(x0, y0, z0, x1, y1, z1, r, g, b, spread, a) {
+    const aw = (a * F.w) >> 8;
+    if (aw < 3) return;
     let xa = Math.round(x0), ya = Math.round(y0), xb = Math.round(x1), yb = Math.round(y1);
     const steep = Math.abs(yb - ya) > Math.abs(xb - xa);
     if (steep) {
@@ -547,7 +661,7 @@
       const px = steep ? yi : x;
       const py = steep ? x : yi;
       for (let s2 = -spread; s2 <= spread; s2++) {
-        const aa = s2 === 0 ? a * 2 : a;
+        const aa = s2 === 0 ? aw * 2 : aw;
         plotMixZ(px + ox * s2, py + oy * s2, zi, r, g, b, aa > 255 ? 255 : aa);
       }
       yy += grad;
@@ -586,6 +700,64 @@
         pix8[o] = (r * a + pix8[o] * ia) >> 8;
         pix8[o + 1] = (g * a + pix8[o + 1] * ia) >> 8;
         pix8[o + 2] = (b * a + pix8[o + 2] * ia) >> 8;
+      }
+    }
+  }
+
+  // Rasterise one FRONT face's view depth into the reduced front-depth buffer
+  // (nearest wins). Device px in, view z (world units) in; no allocations. This
+  // is what everything hidden is measured against.
+  function rasterZ(ax, ay, az, bx, by, bz, cx, cy, cz) {
+    const s = 1 / (1 << DEP_SHIFT);
+    ax *= s; ay *= s; bx *= s; by *= s; cx *= s; cy *= s;
+    if (ay > by) {
+      let t = ax; ax = bx; bx = t; t = ay; ay = by; by = t; t = az; az = bz; bz = t;
+    }
+    if (ay > cy) {
+      let t = ax; ax = cx; cx = t; t = ay; ay = cy; cy = t; t = az; az = cz; cz = t;
+    }
+    if (by > cy) {
+      let t = bx; bx = cx; cx = t; t = by; by = cy; cy = t; t = bz; bz = cz; cz = t;
+    }
+    const yLo = Math.max(0, Math.ceil(ay - 0.5));
+    const yHi = Math.min(depH - 1, Math.floor(cy - 0.5));
+    if (yLo > yHi) return;
+    const h02 = cy - ay, h01 = by - ay, h12 = cy - by;
+    const i02 = h02 > 1e-6 ? 1 / h02 : 0;
+    const i01 = h01 > 1e-6 ? 1 / h01 : 0;
+    const i12 = h12 > 1e-6 ? 1 / h12 : 0;
+    for (let y = yLo; y <= yHi; y++) {
+      const yc = y + 0.5;
+      let t = (yc - ay) * i02;
+      if (t < 0) t = 0; else if (t > 1) t = 1;
+      const xL = ax + (cx - ax) * t;
+      const zL = az + (cz - az) * t;
+      let xS, zS;
+      if (yc <= by) {
+        let u = (yc - ay) * i01;
+        if (u < 0) u = 0; else if (u > 1) u = 1;
+        xS = ax + (bx - ax) * u;
+        zS = az + (bz - az) * u;
+      } else {
+        let u = (yc - by) * i12;
+        if (u < 0) u = 0; else if (u > 1) u = 1;
+        xS = bx + (cx - bx) * u;
+        zS = bz + (cz - bz) * u;
+      }
+      let xa, za, xb, zb;
+      if (xL <= xS) { xa = xL; za = zL; xb = xS; zb = zS; }
+      else { xa = xS; za = zS; xb = xL; zb = zL; }
+      let i0 = Math.ceil(xa - 0.5);
+      let i1 = Math.floor(xb - 0.5);
+      if (i0 < 0) i0 = 0;
+      if (i1 > depW - 1) i1 = depW - 1;
+      if (i0 > i1) continue;
+      const span = xb - xa;
+      const dz = span > 1e-6 ? (zb - za) / span : 0;
+      let idx = y * depW + i0;
+      for (let x = i0; x <= i1; x++, idx++) {
+        const zv = za + dz * (x + 0.5 - xa);
+        if (zv > dep[idx]) dep[idx] = zv;
       }
     }
   }
@@ -651,6 +823,7 @@
 
   // ---------- floor: light pool + fading grid ----------
   function drawFloor(yG, zoom) {
+    F.w = 255; // the floor is in front of nothing
     const pn = 24;
     for (let ring = 0; ring < 2; ring++) {
       const k = 1 - ring * 0.42;
@@ -694,6 +867,10 @@
     const sil = (anz < 0) !== (bnz < 0);
     const back = !sil && anz + bnz <= 0.04;
     if (back !== F.wantBack) return;
+    // how much of this segment survives the see-through absorption. The near
+    // surface sits at d ~ 0 and stays crisp; a hidden part's own wire and its
+    // silhouette (the worst offenders) fade with the skin in front of them.
+    F.w = xray ? 255 : att8((xa + xb) * 0.5, (ya + yb) * 0.5, (za + zb) * 0.5);
     const m = MAT[mat];
     let zf = ((za + zb) * 0.5 - F.minZ) * F.zInv;
     if (zf < 0) zf = 0; else if (zf > 1) zf = 1;
@@ -708,7 +885,7 @@
     const gi = g > 255 ? 255 : g | 0;
     const bi = b > 255 ? 255 : b | 0;
     if (back) {
-      lineMix(xa, ya, xb, yb, ri, gi, bi, BACK_A);
+      lineBehind(xa, ya, za, xb, yb, zb, ri, gi, bi, BACK_A);
       return;
     }
     const packed = (255 << 24) | (bi << 16) | (gi << 8) | ri;
@@ -773,7 +950,7 @@
     const r = 196, g = 255, b = 220;
     for (let i = 0; i < wsi.length; i += 2) {
       const a = wsi[i], bb = wsi[i + 1];
-      lineMix(wpx[a], wpy[a], wpx[bb], wpy[bb], r, g, b, 62);
+      lineBehind(wpx[a], wpy[a], wpz[a], wpx[bb], wpy[bb], wpz[bb], r, g, b, 62);
     }
   }
 
@@ -826,9 +1003,13 @@
       const i = cellI[k];
       const mat = PM[surf.part[i]];
       if (mat === MAT_FUR || mat === MAT_CAP) continue; // hat stays crisp
+      const gx = (k % cols) * cell + cell * 0.5;
+      const gy = ((k / cols) | 0) * cell + cell * 0.55;
+      // a front-side vertex can still sit behind the near skin (the body in the
+      // FRONT preset): such a glyph would read through the glass as noise
+      if (depOn && att8(gx, gy, vz[i]) < 96) continue;
       const s = lam[i] > 1 ? 1 : lam[i];
-      ctx.fillText(api.shadeChar(s), (k % cols) * cell + cell * 0.5,
-        ((k / cols) | 0) * cell + cell * 0.55);
+      ctx.fillText(api.shadeChar(s), gx, gy);
     }
     ctx.globalAlpha = 1;
   }
@@ -869,6 +1050,14 @@
 
     zbuf.fill(-1e9);
     buf32.fill(BG_PACK);
+    // hidden geometry is only drawn at Q0/Q1, so the depth prepass is skipped
+    // at Q2 (and in X-RAY mode, where nothing is attenuated)
+    const needDep = !xray && level < 2;
+    depOn = needDep;
+    if (needDep) {
+      dep.fill(NO_DEP);
+      hid.fill(0);
+    }
 
     // --- project the skin's vertices once, rotate its normals, measure bounds
     const pos = surf.pos, nrm = surf.nrm;
@@ -921,6 +1110,7 @@
         const ax = x1 * f, ay = y2 * f;
         wpx[i] = ax;
         wpy[i] = ay;
+        wpz[i] = z2;
         if (ax < minPX) minPX = ax;
         if (ax > maxPX) maxPX = ax;
         if (ay < minPY) minPY = ay;
@@ -968,6 +1158,11 @@
       nx *= inv; ny *= inv; nz *= inv;
       const front = nz >= 0;
       if (!front) { nx = -nx; ny = -ny; nz = -nz; }
+      // the nearest front surface, at reduced resolution: what everything
+      // hidden is measured against this frame
+      if (front && needDep) {
+        rasterZ(sx[a], sy[a], vz[a], sx[b], sy[b], vz[b], sx[c], sy[c], vz[c]);
+      }
 
       const mat = triMat[t];
       const m = matTab[mat];
@@ -1011,6 +1206,9 @@
 
       let alpha = A_BASE + A_RIM * fres;
       if (front) {
+        // face-on the skin is the thickest barrier it ever is: occlude a little
+        // more there, so a front view is not a clear window into the body
+        if (!xray) alpha += A_SOLID * nz * nz;
         const nd = nx * blinnX + ny * blinnY + nz * blinnZ;
         if (nd > 0) {
           const n2 = nd * nd, n4 = n2 * n2, n8 = n4 * n4;
@@ -1067,7 +1265,14 @@
         const xa = sx[a], ya = sy[a], xb = sx[bb], yb = sy[bb], xc = sx[c], yc = sy[c];
         if ((xa < 0 && xb < 0 && xc < 0) || (xa >= W && xb >= W && xc >= W)) continue;
         if ((ya < 0 && yb < 0 && yc < 0) || (ya >= H && yb >= H && yc >= H)) continue;
-        fillTri(xa, ya, xb, yb, xc, yc, triR[t], triG[t], triB[t], triA[t]);
+        let av = triA[t];
+        if (triBack[t] && needDep) {
+          // hidden face: fade by how far it sits behind the front skin
+          av = (av * att8((xa + xb + xc) * (1 / 3), (ya + yb + yc) * (1 / 3),
+            (vz[a] + vz[bb] + vz[c]) * (1 / 3)) + 128) >> 8;
+          if (av < 3) continue;
+        }
+        fillTri(xa, ya, xb, yb, xc, yc, triR[t], triG[t], triB[t], av);
       }
     }
 
