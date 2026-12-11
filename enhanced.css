@@ -43,12 +43,38 @@ h1 .sub {
   font-weight: 400;
   padding-top: 4px;
 }
+#viewbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 14px;
+  border-bottom: 1px solid var(--border);
+  background: rgba(5, 8, 7, 0.7);
+}
+#viewbar .vb-label {
+  font-size: 10px;
+  letter-spacing: 2px;
+  color: var(--fg-dim);
+  margin-right: 4px;
+}
+#viewbar .vbtn {
+  font: inherit;
+  font-size: 10px;
+  letter-spacing: 1px;
+  color: var(--fg-dim);
+  background: none;
+  border: 1px solid var(--border);
+  padding: 2px 8px;
+  cursor: pointer;
+}
+#viewbar .vbtn:hover { color: var(--fg-bright); border-color: var(--fg-bright); }
+#viewbar .vbtn.on { color: var(--fg-bright); border-color: var(--fg-bright); text-shadow: 0 0 6px var(--glow); }
 #panes {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 8px;
   padding: 8px;
-  height: calc(100vh - 46px);
+  height: calc(100vh - 78px);
 }
 @media (max-width: 900px) {
   #panes { grid-template-columns: 1fr; grid-template-rows: repeat(3, 1fr); }

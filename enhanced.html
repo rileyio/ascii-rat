@@ -8,14 +8,17 @@
   </head>
   <body>
     <h1>RAT &mdash; E N H A N C E D &nbsp;M O D E
-      <span class="sub">concept sampler &middot; drag a pane to spin &middot; scroll to zoom &middot; space pauses</span>
+      <span class="sub">drag any pane &mdash; all three turn in sync &middot; keys 1&ndash;5 angle presets &middot; space toggles spin &middot; scroll zooms all three</span>
     </h1>
+    <div id="viewbar"><span class="vb-label">VIEW</span></div>
     <main id="panes"></main>
 
     <!-- shared model + persisted state (no render.js/main.js/settings.js: the
          enhanced harness in common.js drives the frame loop itself) -->
     <script src="js/state.js"></script>
     <script src="js/rat.js"></script>
+    <!-- unified seamless rat surface (SDF smooth union + surface nets) -->
+    <script src="js/enhanced/surface.js"></script>
     <script src="js/enhanced/common.js"></script>
     <!-- one module per sampled direction; each registers into window.EnhancedDirs -->
     <script src="js/enhanced/deepfield.js"></script>
